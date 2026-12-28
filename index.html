@@ -53,6 +53,16 @@ align-items:center;justify-content:center;gap:14px;text-align:center;padding:24p
 .spin{width:34px;height:34px;border:4px solid var(--line);border-top-color:var(--orange);
 border-radius:50%;animation:sp 0.9s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
+.marquee{overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:9px 0;margin-bottom:12px;white-space:nowrap}
+.marquee-track{display:inline-block;white-space:nowrap;animation:mq 22s linear infinite;
+font-size:13px;color:var(--muted)}
+.marquee-track b{color:var(--orange2)}
+@keyframes mq{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.refresh-icon{width:36px;height:36px;flex:0 0 36px;padding:0;border-radius:50%;background:var(--card2);
+border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
+.support-corner{text-align:right;font-size:11px;line-height:1.35;color:var(--muted);flex:0 0 auto}
+.support-corner b{color:var(--text);font-size:11px}
 </style>
 </head>
 <body>
@@ -74,16 +84,12 @@ border-radius:50%;animation:sp 0.9s linear infinite}
   <section class="tab active" id="tab-home">
     <div class="header">
       <img src="logo-main.png" alt="CryptoLoot">
-      <div style="flex:1"><div class="name" id="username">@…</div>
-      <span class="pill closed" id="deskPill">…</span>
-      <span class="small" id="supportHours"></span></div>
-      <div id="trustBox" style="text-align:right;min-width:118px" title="Trust score & level: completed sells, escrows, tasks, referrals and daily check-ins raise it; cancellations, rejected orders and abuse lower it.">
-        <div class="small">🛡 TRUST <b id="trustScore" style="color:var(--text)">…</b></div>
-        <div class="small">⭐ <span id="trustLevel">Lv.…</span> · <span id="trustXp"></span></div>
-        <div style="background:var(--card2);border-radius:99px;height:7px;overflow:hidden;margin-top:4px">
-          <div id="trustBar" style="background:linear-gradient(90deg,var(--orange),var(--orange2));height:100%;width:0%"></div></div>
-        <div class="small" id="trustStreak"></div>
-      </div>
+      <div style="flex:1;min-width:0"><div class="name" id="username">@…</div>
+      <span class="pill closed" id="deskPill">…</span></div>
+      <div class="support-corner">🕗 Support<br><b id="supportHours">08:00–23:00 EAT</b></div>
+    </div>
+    <div class="marquee" aria-label="Welcome to CryptoLoot OTC Desk">
+      <div class="marquee-track"><span>👋 Welcome to <b>CryptoLoot OTC Desk</b> — sell your crypto &amp; get paid in 1 min – 6 hrs 💰 &nbsp;·&nbsp; 🤝 Trade safely with Escrow &nbsp;·&nbsp; 🎁 Earn extra from tasks, referrals &amp; red packets &nbsp;·&nbsp; 📊 Check today's rates below &nbsp;·&nbsp; </span><span>👋 Welcome to <b>CryptoLoot OTC Desk</b> — sell your crypto &amp; get paid in 1 min – 6 hrs 💰 &nbsp;·&nbsp; 🤝 Trade safely with Escrow &nbsp;·&nbsp; 🎁 Earn extra from tasks, referrals &amp; red packets &nbsp;·&nbsp; 📊 Check today's rates below &nbsp;·&nbsp; </span></div>
     </div>
     <div class="row">
       <button class="btn" onclick="showSell()">💰 Sell to Desk</button>
@@ -162,7 +168,9 @@ border-radius:50%;animation:sp 0.9s linear infinite}
   <section class="tab" id="tab-referrals">
     <h2>👥 Referrals</h2>
     <div class="card" id="refBody">Loading…</div>
-    <div class="card"><h3>🎯 Tasks — earn extra</h3>
+    <div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <h3 style="margin:0">🎯 Tasks — earn extra</h3>
+      <button class="refresh-icon" onclick="loadTasks()" aria-label="Refresh tasks" title="Refresh tasks">↻</button></div>
       <p class="muted" style="margin-bottom:8px">Complete a task, wait ~5 minutes for verification, reward credits to your wallet. One claim per task, first come first served.</p>
       <div id="taskBody">Loading…</div></div>
   </section>
@@ -170,6 +178,14 @@ border-radius:50%;animation:sp 0.9s linear infinite}
   <!-- WALLET -->
   <section class="tab" id="tab-wallet">
     <h2>👛 Wallet</h2>
+    <div class="card" id="trustBox" title="Trust score & level: completed sells, escrows, tasks and referrals raise it; cancellations, rejected orders and abuse lower it.">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+        <div class="small">🛡 TRUST <b id="trustScore" style="color:var(--text)">…</b></div>
+        <div class="small" style="text-align:right">⭐ <span id="trustLevel">Lv.…</span> · <span id="trustXp"></span></div>
+      </div>
+      <div style="background:var(--card2);border-radius:99px;height:7px;overflow:hidden;margin-top:8px">
+        <div id="trustBar" style="background:linear-gradient(90deg,var(--orange),var(--orange2));height:100%;width:0%"></div></div>
+    </div>
     <div class="card">
       <div class="muted">Balance (referrals + red packets + tasks)</div>
       <div class="big" id="balance">$0.00</div>
@@ -271,13 +287,12 @@ async function start(){
   const pill=$('deskPill');
   pill.textContent = me.desk_open ? '🟢 Desk OPEN' : '🔴 Desk CLOSED';
   pill.className = 'pill ' + (me.desk_open ? 'open' : 'closed');
-  $('supportHours').textContent = 'Support ' + me.support_hours;
+  $('supportHours').textContent = me.support_hours;
   if (me.trust){ const t=me.trust;
     $('trustScore').textContent = t.trust + '/' + t.trust_max;
     $('trustLevel').textContent = 'Lv.'+t.level+' '+t.level_name;
     $('trustXp').textContent = t.xp+' XP'+(t.xp_next?' / '+t.xp_next:'');
     $('trustBar').style.width = t.progress_pct+'%';
-    $('trustStreak').textContent = t.checkin_streak>1 ? '🔥 '+t.checkin_streak+'-day check-in' : '✅ checked in today';
   }
   await loadRates();
   if (me.is_admin){ $('adminCard').classList.remove('hidden'); loadAdmin(); }
@@ -519,19 +534,19 @@ async function loadReferrals(){
 async function loadTasks(){
   const d = await api('/api/tasks').catch(e=>({error:e.message}));
   if (d.error) return $('taskBody').textContent = d.error;
-  if (!d.tasks.length){ $('taskBody').innerHTML = '<span class="muted">No tasks right now — check back soon.</span>'; return; }
-  $('taskBody').innerHTML = d.tasks.map(t => {
+  const visible = d.tasks.filter(t => t.my_status !== 'credited');
+  if (!visible.length){ $('taskBody').innerHTML = '<span class="muted">No tasks right now — check back soon for new ones.</span>'; return; }
+  $('taskBody').innerHTML = visible.map(t => {
     let btn;
-    if (t.my_status==='credited') btn = `<button class="btn2" disabled>✅ Done +$${Number(t.reward_usd).toFixed(2)}</button>`;
-    else if (t.my_status==='verifying') btn = `<button class="btn2" disabled>⏳ Updating… verifying (${Math.ceil(t.seconds_left/60)} min)</button>`;
+    if (t.my_status==='verifying') btn = `<button class="btn2" disabled>⏳ Updating… verifying (${Math.ceil(t.seconds_left/60)} min)</button>`;
     else if (t.spots_left===0) btn = `<button class="btn2" disabled>🔴 Fully claimed</button>`;
     else btn = `<button class="btn" onclick="startTask(${t.id},'${esc(t.link)}')">▶️ Start +$${Number(t.reward_usd).toFixed(2)}</button>`;
     return `<div style="padding:10px 0;border-bottom:1px solid var(--line)">
       <b>${esc(t.title)}</b> <span class="pill open">+$${Number(t.reward_usd).toFixed(2)}</span>
       ${t.spots_left!==null && t.spots_left!==undefined ? `<span class="small">${t.spots_left} spots left</span>` : ''}
       <div class="muted" style="margin:4px 0">${esc(t.description||'')}</div>${btn}</div>`;
-  }).join('') + `<button class="btn2" style="margin-top:10px" onclick="loadTasks()">🔄 Refresh tasks</button>`;
-  if (d.tasks.some(t=>t.my_status==='verifying'))
+  }).join('');
+  if (visible.some(t=>t.my_status==='verifying'))
     setTimeout(()=>{ if ($('tab-referrals').classList.contains('active')) loadTasks(); }, 30000);
 }
 async function startTask(id, link){
