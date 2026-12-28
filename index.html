@@ -523,7 +523,7 @@ async function loadReferrals(){
   const d = await api('/api/referrals').catch(e=>({error:e.message}));
   if (d.error) return $('refBody').textContent = d.error;
   $('refBody').innerHTML = `<div class="big">${d.count}</div><div class="muted">people invited</div>
-    <p style="margin:12px 0">Earn <b>$${d.bonus_usd.toFixed(2)}</b> per completed OTC/market sell by your invite,
+    <p style="margin:12px 0">Earn <b>$${d.bonus_usd.toFixed(3)}</b> per completed OTC/market sell by your invite,
     <b>$${d.bonus_exchange_usd.toFixed(3)}</b> on exchange USDT + Airtm sells.</p>
     <div class="rate"><span>Earned</span><b>$${d.earned_usd.toFixed(2)}</b></div>
     <div class="rate"><span>Unpaid</span><b>$${(d.unpaid_usd ?? d.balance_usd).toFixed(2)}</b></div>
