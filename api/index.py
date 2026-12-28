@@ -31,22 +31,28 @@ SESSION_TTL = 7 * 24 * 3600
 NONCE_TTL = 600
 ESCROW_ACTIVE = ("awaiting_counterparty", "awaiting_admin", "awaiting_payment",
                  "proof_submitted", "funded", "completed", "disputed")
+ESCROW_BSC = os.environ.get("CLOTD_ESCROW_BSC", "0x43594ab1cc1eae018c14ae3bddba2c842621d057")
+ESCROW_MPESA = os.environ.get("CLOTD_ESCROW_MPESA", "0716236360")
+ADVERTISE_BSC = "0x43594ab1cc1eae018c14ae3bddba2c842621d057"
+ADVERTISE_MIN_USERS = 250
+ADVERTISE_PRICE_PER_USER = 0.04
+ADVERTISE_BANNER_MAX = 500 * 1024
 
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Buy-only desk. You sell assets to the desk. The desk does not sell to users and holds no user balances.
-2. Price lock: locked when your order is created, valid for 30 minutes. Market assets (PI, WLD) use live market price minus the desk discount shown before you confirm.
-3. Send only after the app/bot gives you deposit details; include your order reference wherever a memo/note field exists.
+2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Market-priced assets (PI, WLD) and ATOK especially. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
+3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
 5. Payout goes only to the M-Pesa number / Binance UID / USDT wallet you submitted. Wrong details you submitted are your responsibility.
 6. Exchange assets only via internal transfer on Binance, Gate.io, Bybit, OKX or MEXC to the UID shown. Wrong network/UID sends cannot be recovered.
 7. Send only assets you own. The desk may decline, limit or cancel any order, and may ask for extra verification.
-8. Never share PIN, OTP, password or seed phrase — the desk will never ask. Anyone asking is a scammer.
+8. 🛡 Scam warning: never share PIN, OTP, password or seed phrase — the desk will never ask. Admins never DM first asking for money. Only use the official bot/app; fake bots and "support" accounts are scams. Example: if Mike or Joy messages you claiming to be desk support asking for a seed phrase, it is a scam — block them.
 9. Payment time: 1 minute to 6 hours after your deposit is verified, during desk hours.
-10. Only use the official bot/app. Prices can change anytime before your order is created.
-11. Referral/red-packet withdrawals: minimum $2, fee $0.10, BSC USDT or M-Pesa. Referral bonus $0.02 per completed OTC/market sell, $0.001 per exchange USDT / Airtm sell.
-12. Escrow: fee 5% paid by buyer on top of price; seller receives full price. Minimum $1. One escrow at a time. Maxie has 10 minutes to accept; buyer then 10 minutes to send hold money + proof. Hold USDT BSC (BEP20) or M-Pesa only, to the address/number shown after acceptance. Release on the same rail received. Do not deliver until hold is confirmed funded. In a dispute Maxie decides; his decision is final.
-13. By creating an order / claiming a red packet / opening escrow you accept these terms.
+10. Referrals & red packets: bonus $0.02 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code; rewards land in your wallet balance. Withdrawals: minimum $2, fee $0.10, BSC USDT or M-Pesa.
+11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Maxie holds the money. Fee 5% paid by the buyer on top of the price; seller receives the full price. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Maxie then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Maxie decides from evidence and his decision is final.
+12. 📣 Advertise: advertising opens once the desk reaches 250 users. Price is $0.04 per user reached ($10 at 250 users, $20 at 500), paid in USDT on BSC (BEP20) only to the address shown in the app. You submit banner, link, short description and payment proof; every ad is reviewed before posting and may be rejected (scams, impersonation, illegal or misleading ads are rejected; payment for a rejected ad is refunded to your sending wallet minus network fee). Approved ads are posted once to all users' bot DM and pinned for 2 hours — ads are not repeated and users are not paid for viewing. You are responsible for what you advertise.
+13. By creating an order, claiming a red packet, opening/joining an escrow or submitting an ad you accept these terms.
 
 ❓ How it works: Sell to Desk → pick asset → amount → payout detail → agree → send asset to deposit details shown → submit proof → desk verifies and pays. Most orders paid within minutes in desk hours."""
 
@@ -122,6 +128,30 @@ def q1(sql, args=()):
 def queue(kind, payload):
     db.execute("INSERT INTO admin_actions(kind,payload,status,created_at) "
                "VALUES(?,?,?,?)", (kind, json.dumps(payload), "pending", int(time.time())))
+
+
+_schema_done = False
+
+
+def ensure_schema():
+    global _schema_done
+    if _schema_done:
+        return
+    for ddl in (
+        "CREATE TABLE IF NOT EXISTS advertisements("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT,"
+        "link TEXT, description TEXT, banner_b64 TEXT DEFAULT '',"
+        "banner_mime TEXT DEFAULT 'image/jpeg', proof TEXT DEFAULT '',"
+        "cost_usd REAL, users_at_submit INTEGER, status TEXT,"
+        "created_at INTEGER, decided_at INTEGER, posted_at INTEGER)",
+        "ALTER TABLE escrows ADD COLUMN join_code TEXT",
+        "ALTER TABLE escrows ADD COLUMN buyer_payout_detail TEXT DEFAULT ''",
+    ):
+        try:
+            db.execute(ddl)
+        except Exception:
+            pass  # column already exists etc.
+    _schema_done = True
 
 
 def setting(key, default=None):
@@ -222,7 +252,8 @@ def quote(tok, amount):
         total_kes = amount * tok["price_kes"]
         return {"price_usd": tok["price_kes"] / USD_KES,
                 "total_usd": total_kes / USD_KES, "total_kes": total_kes,
-                "display": f"KSh {tok['price_kes']:g} each"}
+                "display": ("1,100 SLC = KSh 105" if tok["symbol"] == "SLC"
+                            else f"KSh {tok['price_kes']:g} each")}
     p = token_price(tok)
     if p is None:
         return None
@@ -241,6 +272,8 @@ def price_display(tok):
         return " / ".join(f"KSh {rate:g}" + (f" (under ${limit:g})" if limit else "")
                           for limit, rate in tiers) + " per $1"
     if pricing == "kes":
+        if tok["symbol"] == "SLC":
+            return "1,100 SLC = KSh 105"
         return f"KSh {tok['price_kes']:g} each" if tok.get("price_kes") else "rate updating"
     p = token_price(tok)
     return fmt_price(p) + " each" if p else "rate updating"
@@ -265,6 +298,63 @@ def active_escrow():
     marks = ",".join("?" * len(ESCROW_ACTIVE))
     return q1(f"SELECT * FROM escrows WHERE status IN ({marks}) "
               "ORDER BY created_at DESC LIMIT 1", ESCROW_ACTIVE)
+
+
+def expire_escrow_lazy(e):
+    """Mirror bot expiry so the app never shows a dead escrow as active."""
+    if not e:
+        return None
+    now = int(time.time())
+    reason = None
+    if e["status"] == "awaiting_counterparty" and now - e["created_at"] > 1800:
+        reason = "join code expired (30 minutes)"
+    elif e["status"] == "awaiting_admin" and e.get("admin_deadline") and now > e["admin_deadline"]:
+        reason = "admin did not accept within 10 minutes"
+    elif e["status"] == "awaiting_payment" and e.get("pay_deadline") and now > e["pay_deadline"]:
+        reason = "buyer sent nothing / no proof within 10 minutes"
+    if reason:
+        db.execute("UPDATE escrows SET status='expired' WHERE id=? AND status=?",
+                   (e["id"], e["status"]))
+        queue("escrow_cancelled", {"escrow_id": e["id"], "user_id": 0, "reason": reason})
+        return None
+    return e
+
+
+def escrow_public(e, uid):
+    if not e:
+        return None
+    e = dict(e)
+    e["you_are"] = ("buyer" if uid == e.get("buyer_id") else
+                    "seller" if uid == e.get("seller_id") else
+                    "opener" if uid == e.get("opener_id") else None)
+    if e["status"] in ("awaiting_payment", "proof_submitted"):
+        if e["method"] == "bsc":
+            e["hold_instruction"] = (f"Send exactly ${e['total_usd']:,.2f} USDT "
+                                     f"(BSC / BEP20) to {ESCROW_BSC}")
+        else:
+            e["hold_instruction"] = (f"Send exactly KSh {e['total_usd'] * USD_KES:,.0f} "
+                                     f"via M-Pesa to {ESCROW_MPESA}")
+    return e
+
+
+def user_count():
+    return q1("SELECT COUNT(*) c FROM users WHERE banned=0")["c"]
+
+
+def advertise_state():
+    users = user_count()
+    override = setting("advertise_override", "auto")
+    if override == "open":
+        is_open = True
+    elif override == "closed":
+        is_open = False
+    else:
+        is_open = users >= ADVERTISE_MIN_USERS
+    cost = round(max(users, ADVERTISE_MIN_USERS) * ADVERTISE_PRICE_PER_USER, 2)
+    return {"open": is_open, "users": users, "min_users": ADVERTISE_MIN_USERS,
+            "price_per_user_usd": ADVERTISE_PRICE_PER_USER, "cost_usd": cost,
+            "pay_address": ADVERTISE_BSC, "pay_network": "USDT BSC (BEP20) only",
+            "override": override}
 
 
 # ---------------- red packets ----------------
@@ -412,6 +502,7 @@ class handler(BaseHTTPRequestHandler):
             earned = q1("SELECT COALESCE(SUM(amount_usd),0) s FROM referral_credits "
                         "WHERE referrer_id=?", (uid,))["s"]
             return self._json({"count": n, "earned_usd": earned,
+                               "unpaid_usd": wallet_balance(uid),
                                "balance_usd": wallet_balance(uid),
                                "link": f"https://t.me/{BOT_USERNAME}?start=ref_{user['ref_code']}",
                                "bonus_usd": REF_BONUS_USD,
@@ -424,12 +515,20 @@ class handler(BaseHTTPRequestHandler):
                 "withdrawals": q("SELECT * FROM withdrawals WHERE user_id=? "
                                  "ORDER BY created_at DESC LIMIT 20", (uid,))})
         if path == "/api/escrow":
-            e = active_escrow()
+            ensure_schema()
+            e = expire_escrow_lazy(active_escrow())
             mine = bool(e and uid in (e["buyer_id"], e["seller_id"], e["opener_id"]))
             return self._json({"fee_pct": ESCROW_FEE_PCT, "min_usd": 1,
                                "busy": bool(e and not mine),
-                               "mine": e if mine else None,
-                               "bot_link": f"https://t.me/{BOT_USERNAME}"})
+                               "mine": escrow_public(e, uid) if mine else None})
+        if path == "/api/advertise":
+            ensure_schema()
+            st = advertise_state()
+            st["my_ads"] = q("SELECT id,title,link,description,cost_usd,"
+                             "users_at_submit,status,created_at,posted_at "
+                             "FROM advertisements WHERE user_id=? "
+                             "ORDER BY created_at DESC LIMIT 10", (uid,))
+            return self._json(st)
         if path == "/api/terms":
             return self._json({"terms": TERMS})
         if path == "/api/admin/overview":
@@ -439,6 +538,7 @@ class handler(BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def _admin_overview(self):
+        ensure_schema()
         paid = q1("SELECT COUNT(*) c, COALESCE(SUM(total_usd),0) usd,"
                   "COALESCE(SUM(total_kes),0) kes FROM orders WHERE status='paid'")
         packets = []
@@ -460,6 +560,11 @@ class handler(BaseHTTPRequestHandler):
                 "red_packets": packets,
                 "escrow": active_escrow(),
                 "buy_liquidity": q("SELECT * FROM buy_liquidity ORDER BY symbol"),
+                "advertise": advertise_state(),
+                "pending_ads": q("SELECT id,user_id,title,link,description,proof,"
+                                 "cost_usd,users_at_submit,status,created_at,"
+                                 "(banner_b64<>'') AS has_banner FROM advertisements "
+                                 "WHERE status='pending_review' ORDER BY created_at"),
                 "queued_actions": q1("SELECT COUNT(*) c FROM admin_actions "
                                      "WHERE status='pending'")["c"]}
 
@@ -571,6 +676,12 @@ class handler(BaseHTTPRequestHandler):
                                       "username": user["username"], "amount_usd": amount,
                                       "method": method, "detail": detail})
             return self._json({"withdrawal_id": wid, "receive_usd": round(amount - 0.10, 2)})
+        if path.startswith("/api/escrow/"):
+            ensure_schema()
+            return self._escrow_post(path, data, user)
+        if path == "/api/advertise":
+            ensure_schema()
+            return self._advertise_post(data, user)
         if path == "/api/support":
             text = str(data.get("message", "")).strip()
             if not text:
@@ -579,6 +690,164 @@ class handler(BaseHTTPRequestHandler):
                                      "first_name": user["first_name"], "message": text[:1000]})
             return self._json({"ok": True, "queued": True})
         return self._json({"error": "not found"}, 404)
+
+    def _my_escrow(self, uid):
+        e = expire_escrow_lazy(active_escrow())
+        if e and uid in (e["buyer_id"], e["seller_id"], e["opener_id"]):
+            return e
+        return None
+
+    def _escrow_post(self, path, data, user):
+        uid = user["id"]
+        if path == "/api/escrow/create":
+            if expire_escrow_lazy(active_escrow()):
+                raise ValueError("An escrow is already pending/ongoing. Only one at a time — try again when it finishes.")
+            role = str(data.get("role", ""))
+            item = str(data.get("item", "")).strip()[:200]
+            method = str(data.get("method", ""))
+            amount = round(float(data.get("amount") or 0), 2)
+            if role not in ("buyer", "seller"):
+                raise ValueError("Choose: are you the buyer or the seller?")
+            if not item:
+                raise ValueError("Describe the item / account / USDT / gift card.")
+            if method not in ("bsc", "mpesa"):
+                raise ValueError("Hold method must be USDT BSC or M-Pesa.")
+            if amount < 1:
+                raise ValueError("Escrow minimum is $1 — below that it is rejected.")
+            fee = round(amount * ESCROW_FEE_PCT / 100, 2)
+            total = round(amount + fee, 2)
+            eid = "ESC-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+            for _ in range(20):
+                code = "CLTD" + "".join(random.choices(string.digits, k=2))
+                if not q1("SELECT id FROM escrows WHERE join_code=? AND status IN "
+                          "('awaiting_counterparty','awaiting_admin','awaiting_payment',"
+                          "'proof_submitted','funded','completed','disputed')", (code,)):
+                    break
+            buyer = uid if role == "buyer" else None
+            seller = uid if role == "seller" else None
+            db.execute("INSERT INTO escrows(id,opener_id,opener_role,counterparty_username,"
+                       "counterparty_id,buyer_id,seller_id,item,amount_usd,fee_usd,total_usd,"
+                       "method,status,created_at,join_code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (eid, uid, role, "", None, buyer, seller, item, amount, fee, total,
+                        method, "awaiting_counterparty", int(time.time()), code))
+            queue("escrow_created", {"escrow_id": eid})
+            e = q1("SELECT * FROM escrows WHERE id=?", (eid,))
+            return self._json({"ok": True, "escrow": escrow_public(e, uid),
+                               "join_code": code})
+        if path == "/api/escrow/join":
+            code = str(data.get("code", "")).strip().upper()
+            e = expire_escrow_lazy(active_escrow())
+            if not e or (e.get("join_code") or "") != code:
+                raise ValueError("Invalid or expired escrow code.")
+            if e["status"] != "awaiting_counterparty":
+                raise ValueError("This escrow already has both sides.")
+            if uid == e["opener_id"]:
+                raise ValueError("You created this escrow — give the code to the other person.")
+            buyer = e["buyer_id"] or uid
+            seller = e["seller_id"] or uid
+            _, rowcount, _ = db.execute(
+                "UPDATE escrows SET counterparty_id=?,buyer_id=?,seller_id=?,"
+                "status='awaiting_admin',admin_deadline=? WHERE id=? "
+                "AND status='awaiting_counterparty'",
+                (uid, buyer, seller, int(time.time()) + 600, e["id"]))
+            if not rowcount:
+                raise ValueError("This escrow already has both sides.")
+            queue("escrow_joined", {"escrow_id": e["id"]})
+            e = q1("SELECT * FROM escrows WHERE id=?", (e["id"],))
+            return self._json({"ok": True, "escrow": escrow_public(e, uid)})
+        e = self._my_escrow(uid)
+        if not e:
+            raise ValueError("You have no active escrow.")
+        if path == "/api/escrow/proof":
+            if uid != e["buyer_id"]:
+                raise ValueError("Only the buyer submits hold proof.")
+            if e["status"] not in ("awaiting_payment", "proof_submitted"):
+                raise ValueError("Escrow is not waiting for hold proof yet. Do not send money before admin accepts.")
+            proof = str(data.get("proof", "")).strip()
+            if not proof:
+                raise ValueError("Enter tx hash / M-Pesa code as proof.")
+            db.execute("UPDATE escrows SET status='proof_submitted',proof=? WHERE id=?",
+                       (proof[:500], e["id"]))
+            queue("escrow_proof_notify", {"escrow_id": e["id"]})
+            return self._json({"ok": True, "escrow": escrow_public(
+                q1("SELECT * FROM escrows WHERE id=?", (e["id"],)), uid)})
+        if path == "/api/escrow/payout":
+            detail = str(data.get("detail", "")).strip()
+            if not detail:
+                raise ValueError("Enter your payout detail.")
+            if uid == e["seller_id"]:
+                db.execute("UPDATE escrows SET seller_payout_detail=? WHERE id=?",
+                           (detail[:200], e["id"]))
+            elif uid == e["buyer_id"]:
+                db.execute("UPDATE escrows SET buyer_payout_detail=? WHERE id=?",
+                           (detail[:200], e["id"]))
+            else:
+                raise ValueError("You are not part of this escrow.")
+            return self._json({"ok": True})
+        if path == "/api/escrow/complete":
+            if e["status"] != "funded":
+                raise ValueError("Escrow is not in the trading stage yet.")
+            col = "buyer_done" if uid == e["buyer_id"] else "seller_done"
+            db.execute(f"UPDATE escrows SET {col}=1 WHERE id=?", (e["id"],))
+            e = q1("SELECT * FROM escrows WHERE id=?", (e["id"],))
+            if e["buyer_done"] and e["seller_done"]:
+                db.execute("UPDATE escrows SET status='completed' WHERE id=?", (e["id"],))
+                queue("escrow_complete_notify", {"escrow_id": e["id"]})
+                e = q1("SELECT * FROM escrows WHERE id=?", (e["id"],))
+            return self._json({"ok": True, "escrow": escrow_public(e, uid)})
+        if path == "/api/escrow/dispute":
+            if e["status"] not in ("funded", "completed"):
+                raise ValueError("This escrow cannot be disputed now.")
+            db.execute("UPDATE escrows SET status='disputed' WHERE id=?", (e["id"],))
+            queue("escrow_dispute_notify", {"escrow_id": e["id"], "user_id": uid})
+            return self._json({"ok": True, "escrow": escrow_public(
+                q1("SELECT * FROM escrows WHERE id=?", (e["id"],)), uid)})
+        if path == "/api/escrow/cancel":
+            if e["status"] not in ("awaiting_counterparty", "awaiting_admin"):
+                raise ValueError("This escrow cannot be cancelled now — contact support.")
+            db.execute("UPDATE escrows SET status='cancelled' WHERE id=?", (e["id"],))
+            queue("escrow_cancelled", {"escrow_id": e["id"], "user_id": uid})
+            return self._json({"ok": True})
+        return self._json({"error": "not found"}, 404)
+
+    def _advertise_post(self, data, user):
+        import base64 as _b64
+        st = advertise_state()
+        if not st["open"]:
+            raise ValueError(f"Advertising opens at {ADVERTISE_MIN_USERS} users "
+                             f"(currently {st['users']}).")
+        title = str(data.get("title", "")).strip()[:80]
+        link = str(data.get("link", "")).strip()[:300]
+        desc = str(data.get("description", "")).strip()[:500]
+        proof = str(data.get("proof", "")).strip()[:300]
+        banner = str(data.get("banner_b64", "") or "")
+        if not title or not desc:
+            raise ValueError("Add a title and a short description.")
+        if not (link.startswith("https://") or link.startswith("http://")
+                or link.startswith("t.me/") or link.startswith("@")):
+            raise ValueError("Link must be a full https:// link (group, X, Instagram, Facebook…).")
+        if not proof:
+            raise ValueError(f"Pay ${st['cost_usd']:,.2f} USDT BSC (BEP20) to "
+                             f"{ADVERTISE_BSC} and enter the tx hash as proof.")
+        if banner:
+            if "," in banner and banner.startswith("data:"):
+                banner = banner.split(",", 1)[1]
+            try:
+                raw = _b64.b64decode(banner, validate=True)
+            except Exception:
+                raise ValueError("Banner image could not be read — upload a JPG/PNG.")
+            if len(raw) > ADVERTISE_BANNER_MAX:
+                raise ValueError("Banner too big — max 500KB. The app compresses it; try a smaller image.")
+            if not (raw[:3] == b"\xff\xd8\xff" or raw[:8] == b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("Banner must be a JPG or PNG image.")
+        _, _, last = db.execute(
+            "INSERT INTO advertisements(user_id,title,link,description,banner_b64,"
+            "proof,cost_usd,users_at_submit,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (user["id"], title, link, desc, banner, proof, st["cost_usd"],
+             st["users"], "pending_review", int(time.time())))
+        queue("advertise_submitted", {"ad_id": last})
+        return self._json({"ok": True, "ad_id": last, "cost_usd": st["cost_usd"],
+                           "status": "pending_review"})
 
     def _validated_quote(self, data):
         t = get_token(str(data.get("symbol", "")).upper())
@@ -653,6 +922,19 @@ class handler(BaseHTTPRequestHandler):
                                     "escrow_id": str(data.get("escrow_id", "")),
                                     "action": action})
             return self._json({"ok": True, "queued": True})
+        if path == "/api/admin/advertise/decide":
+            ensure_schema()
+            queue("advertise_decide", {"admin_id": uid,
+                                       "ad_id": int(data.get("ad_id") or 0),
+                                       "approve": bool(data.get("approve"))})
+            return self._json({"ok": True, "queued": True})
+        if path == "/api/admin/advertise/toggle":
+            ensure_schema()
+            override = str(data.get("override", "auto"))
+            if override not in ("auto", "open", "closed"):
+                raise ValueError("Override must be auto, open or closed.")
+            set_setting("advertise_override", override)
+            return self._json({"ok": True, "advertise": advertise_state()})
         if path == "/api/admin/broadcast":
             text = str(data.get("message", "")).strip()
             if not text:
