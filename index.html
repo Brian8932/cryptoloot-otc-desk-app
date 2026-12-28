@@ -45,17 +45,28 @@ display:none;z-index:20;white-space:pre-wrap}
 .mono{font-family:monospace;word-break:break-all;background:var(--card2);border-radius:10px;padding:10px;font-size:13px}
 pre{white-space:pre-wrap;font-size:13px;line-height:1.5}
 .hidden{display:none!important}
+#splash{position:fixed;inset:0;background:var(--bg);z-index:50;display:flex;flex-direction:column;
+align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px}
+#splash img{width:130px;height:130px;border-radius:50%;box-shadow:0 8px 32px rgba(255,122,0,.4)}
+#splash .brand{font-size:26px;font-weight:800}
+#splash .tag{color:var(--muted);font-size:14px;max-width:320px}
+.spin{width:34px;height:34px;border:4px solid var(--line);border-top-color:var(--orange);
+border-radius:50%;animation:sp 0.9s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
 </style>
 </head>
 <body>
 
-<div id="auth" class="card" style="text-align:center;padding:28px 18px">
-  <img src="logo-main.png" style="width:88px;height:88px;border-radius:50%;margin-bottom:12px" alt="CryptoLoot">
-  <h2>CryptoLoot OTC Desk</h2>
-  <p class="muted" style="margin-bottom:16px">Connect your Telegram account to open the desk.
-  You'll be taken to the bot — tap <b>Start</b> there, then come back here.</p>
-  <button class="btn" id="connectBtn">🔗 Connect Telegram</button>
-  <p class="small" id="authStatus" style="margin-top:10px"></p>
+<div id="splash">
+  <img src="logo-main.png" alt="CryptoLoot">
+  <div class="brand">CryptoLoot OTC Desk</div>
+  <div class="tag">Sell Rubi, Sidra, ITLG, MEC, VERY, SLC, ATOK, PI, WLD, Airtm USDC &amp; exchange USDT — paid in 1 min – 6 hrs.</div>
+  <div class="spin" id="splashSpin"></div>
+  <div id="auth" class="hidden" style="width:100%;max-width:340px">
+    <p class="muted" style="margin-bottom:12px">One tap to sign in with Telegram — tap <b>Start</b> in the bot, then come back. After that the app opens straight to Home.</p>
+    <button class="btn" id="connectBtn">🚀 Open Desk</button>
+    <p class="small" id="authStatus" style="margin-top:10px"></p>
+  </div>
 </div>
 
 <div id="app" class="hidden">
@@ -73,7 +84,7 @@ pre{white-space:pre-wrap;font-size:13px;line-height:1.5}
     </div>
     <div class="card" style="margin-top:12px">
       <h3>🧧 Red Packet</h3>
-      <p class="muted" style="margin-bottom:10px">Got a code from Maxie? Claim your reward into your wallet balance.</p>
+      <p class="muted" style="margin-bottom:10px">Got a code from the group or admin? Claim your reward into your wallet balance.</p>
       <div class="row"><input id="rpCode" placeholder="Enter code" style="text-transform:uppercase;margin:0">
       <button class="btn" style="flex:0 0 110px" onclick="claimRP()">Claim</button></div>
     </div>
@@ -131,6 +142,13 @@ pre{white-space:pre-wrap;font-size:13px;line-height:1.5}
   <section class="tab" id="tab-escrow">
     <h2>🤝 Escrow</h2>
     <div class="card" id="escrowBody">Loading…</div>
+  </section>
+
+  <!-- ADVERTISE -->
+  <section class="tab" id="tab-advertise">
+    <h2>📣 Advertise</h2>
+    <div class="card" id="adBody">Loading…</div>
+    <button class="btn2" onclick="go('home')">⬅️ Back</button>
   </section>
 
   <!-- REFERRALS -->
@@ -194,6 +212,7 @@ function go(tab){
   if (tab==='orders') loadOrders();
   if (tab==='escrow') loadEscrow();
   if (tab==='referrals') loadReferrals();
+  if (tab==='advertise') loadAdvertise();
   if (tab==='wallet') loadWallet();
 }
 async function connect(){
@@ -214,8 +233,8 @@ async function connect(){
 $('connectBtn').onclick = connect;
 async function start(){
   try{ me = await api('/api/me'); }
-  catch(e){ token=''; localStorage.removeItem('clotd_token'); return; }
-  $('auth').classList.add('hidden'); $('app').classList.remove('hidden'); $('nav').classList.remove('hidden');
+  catch(e){ token=''; localStorage.removeItem('clotd_token'); showConnect(); return; }
+  $('splash').classList.add('hidden'); $('app').classList.remove('hidden'); $('nav').classList.remove('hidden');
   $('username').textContent = me.username ? '@'+me.username : (me.first_name || 'Trader');
   const pill=$('deskPill');
   pill.textContent = me.desk_open ? '🟢 Desk OPEN' : '🔴 Desk CLOSED';
@@ -293,25 +312,167 @@ async function sendSupport(){
 }
 async function loadEscrow(){
   const d = await api('/api/escrow').catch(e=>({error:e.message}));
+  if (d.error) return $('escrowBody').textContent = d.error;
   let html = `<p>Trade safely with another user — Maxie holds the money until both sides complete.</p>
     <p class="muted" style="margin:10px 0">• Fee <b>${d.fee_pct}%</b> (buyer pays price + fee, seller receives full price)<br>
     • Minimum <b>$${d.min_usd}</b> · Hold: USDT BSC (BEP20) or M-Pesa<br>
     • Only <b>one escrow at a time</b><br>
     • Maxie has 10 minutes to accept; buyer then has 10 minutes to send<br>
     • Release on the same rail received (anti money-laundering)</p>`;
-  if (d.mine) html += `<div class="mono">Your escrow ${esc(d.mine.id)} · ${esc(d.mine.item)} ·
-    $${Number(d.mine.amount_usd).toFixed(2)} · status: ${esc(d.mine.status)}</div>`;
-  else if (d.busy) html += '<p>🔴 An escrow is currently pending/ongoing. Try again when it finishes.</p>';
-  html += `<button class="btn" style="margin-top:12px" onclick="openLink('${d.bot_link}')">🤝 Open escrow in bot</button>`;
+  const e = d.mine;
+  if (e){
+    html += `<div class="mono">🤝 Escrow ${esc(e.id)}${e.join_code ? ' · code <b>'+esc(e.join_code)+'</b>' : ''}<br>
+      ${esc(e.item)} · $${Number(e.amount_usd).toFixed(2)} + fee $${Number(e.fee_usd).toFixed(2)}
+      = buyer pays <b>$${Number(e.total_usd).toFixed(2)}</b><br>
+      You are the <b>${esc(e.you_are)}</b> · Status: <b>${esc(e.status)}</b></div>`;
+    if (e.status==='awaiting_counterparty')
+      html += `<p style="margin:10px 0">📩 Give the other person this join code: <b style="font-size:20px">${esc(e.join_code)}</b><br>
+        <span class="small">They open Escrow in the app and enter the code. Code expires in 30 minutes. Never share it publicly.</span></p>`;
+    if (e.status==='awaiting_admin')
+      html += `<p style="margin:10px 0">⏳ Both sides agreed. Waiting for Maxie to accept (10 minutes). <b>Do NOT send money yet.</b></p>`;
+    if (e.hold_instruction && e.you_are==='buyer')
+      html += `<p style="margin:10px 0">✅ Admin accepted. ${esc(e.hold_instruction)}<br>
+        <span class="small">You have 10 minutes to send, then submit proof below.</span></p>
+        <input id="escProof" placeholder="Tx hash / M-Pesa code">
+        <button class="btn" onclick="escProof()">📥 Submit proof</button>`;
+    if (e.hold_instruction && e.you_are==='seller')
+      html += `<p style="margin:10px 0">⏳ Buyer is sending the hold money. <b>Do NOT deliver anything yet.</b></p>`;
+    if (['awaiting_payment','proof_submitted','funded'].includes(e.status))
+      html += `<label style="margin-top:12px">Your payout detail (same rail: ${e.method==='bsc'?'BSC USDT address':'M-Pesa number + name'})</label>
+        <input id="escPayout" placeholder="${e.method==='bsc'?'0x…':'0712345678 Mike'}" value="${esc(e.you_are==='seller' ? (e.seller_payout_detail||'') : (e.buyer_payout_detail||''))}">
+        <button class="btn2" onclick="escPayout()">Save payout detail</button>`;
+    if (e.status==='funded')
+      html += `<p style="margin:10px 0">🔒 <b>Hold confirmed — money is with Maxie.</b> Seller delivers now; buyer checks, then both mark complete.</p>
+        <div class="row"><button class="btn-green" onclick="escAction('complete')">✅ Mark complete</button>
+        <button class="btn-red" onclick="escAction('dispute')">⚠️ Dispute</button></div>`;
+    if (e.status==='completed')
+      html += `<p style="margin:10px 0">✅ Both sides complete. Maxie will release to the seller shortly.</p>`;
+    if (e.status==='disputed')
+      html += `<p style="margin:10px 0">⚠️ In dispute — money stays with Maxie until he decides. Send evidence via Support.</p>`;
+    if (['awaiting_counterparty','awaiting_admin'].includes(e.status))
+      html += `<button class="btn-red" style="margin-top:10px" onclick="escAction('cancel')">❌ Cancel escrow</button>`;
+    html += `<button class="btn2" style="margin-top:8px" onclick="loadEscrow()">🔄 Refresh status</button>`;
+  } else if (d.busy){
+    html += `<p>🔴 An escrow is currently pending/ongoing. Try again when it finishes.</p>
+      <button class="btn2" style="margin-top:8px" onclick="loadEscrow()">🔄 Refresh</button>`;
+  } else {
+    html += `<h3 style="margin-top:6px">Create escrow</h3>
+      <label>You are the</label>
+      <select id="escRole"><option value="buyer">🛒 Buyer</option><option value="seller">🏷 Seller</option></select>
+      <label>Item / account / USDT / gift card</label>
+      <input id="escItem" placeholder="e.g. $50 GameStop gift card">
+      <label>Price (USD, min $1)</label>
+      <input id="escAmount" type="number" inputmode="decimal" placeholder="10">
+      <label>Hold method</label>
+      <select id="escMethod"><option value="bsc">💲 USDT BSC (BEP20)</option>
+      <option value="mpesa">📱 M-Pesa</option></select>
+      <button class="btn" onclick="escCreate()">🤝 Create escrow & get join code</button>
+      <h3 style="margin-top:18px">Join with a code</h3>
+      <p class="muted" style="margin-bottom:8px">Example: Mike creates an escrow and gives Joy the code — Joy enters it here.</p>
+      <div class="row"><input id="escJoinCode" placeholder="CLTD01" style="text-transform:uppercase;margin:0">
+      <button class="btn" style="flex:0 0 110px" onclick="escJoin()">Join</button></div>`;
+  }
   $('escrowBody').innerHTML = html;
+}
+async function escCreate(){
+  try{ const r = await api('/api/escrow/create', {role:$('escRole').value,
+      item:$('escItem').value, amount:parseFloat($('escAmount').value),
+      method:$('escMethod').value});
+    toast('🤝 Escrow created! Give the other person code: '+r.join_code); loadEscrow();
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function escJoin(){
+  try{ await api('/api/escrow/join', {code:$('escJoinCode').value});
+    toast('🤝 Joined! Waiting for Maxie to accept (10 minutes). Do not send money yet.');
+    loadEscrow();
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function escProof(){
+  try{ await api('/api/escrow/proof', {proof:$('escProof').value});
+    toast('📥 Proof received — Maxie is verifying receipt.'); loadEscrow();
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function escPayout(){
+  try{ await api('/api/escrow/payout', {detail:$('escPayout').value});
+    toast('✅ Payout detail saved.');
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function escAction(action){
+  try{ await api('/api/escrow/'+action, {}); toast('✅ Done.'); loadEscrow();
+  }catch(e){ toast('❌ '+e.message); }
+}
+let adBannerB64 = '';
+async function loadAdvertise(){
+  const d = await api('/api/advertise').catch(e=>({error:e.message}));
+  if (d.error) return $('adBody').textContent = d.error;
+  const mine = (d.my_ads||[]).map(a =>
+    `<div class="rate"><span><b>${esc(a.title)}</b> · $${Number(a.cost_usd).toFixed(2)}</span>
+     <span>${esc(a.status)}</span></div>`).join('');
+  if (!d.open){
+    $('adBody').innerHTML = `<p>📣 Advertise your group, X, Instagram or Facebook to all desk users.</p>
+      <p class="muted" style="margin:10px 0">🔒 <b>Closed for now</b> — advertising opens at
+      <b>${d.min_users} users</b>. Currently <b>${d.users}/${d.min_users}</b> users.</p>
+      <div style="background:var(--card2);border-radius:99px;height:12px;overflow:hidden">
+        <div style="background:linear-gradient(90deg,var(--orange),var(--orange2));height:100%;
+        width:${Math.min(100, d.users/d.min_users*100)}%"></div></div>
+      <p class="small" style="margin-top:10px">Price when open: $0.04 per user reached
+      ($10 at 250 users, $20 at 500), paid USDT BSC. Ad posts once to all users' bot DM, pinned 2 hours.</p>
+      ${mine ? '<h3 style="margin-top:14px">Your ads</h3>'+mine : ''}`;
+    return;
+  }
+  $('adBody').innerHTML = `<p>📣 Reach <b>${d.users} users</b> — your ad posts once to every
+    user's bot DM and stays pinned for <b>2 hours</b>.</p>
+    <div class="rate" style="margin:8px 0"><span>Price ($0.04 × ${d.users} users)</span>
+    <b>$${d.cost_usd.toFixed(2)}</b></div>
+    <label>Ad title</label><input id="adTitle" placeholder="e.g. Join CryptoLoot Updates">
+    <label>Link (group / X / Instagram / Facebook)</label>
+    <input id="adLink" placeholder="https://t.me/…">
+    <label>Short description</label>
+    <textarea id="adDesc" rows="3" placeholder="What are you advertising?"></textarea>
+    <label>Banner image (JPG/PNG, auto-compressed)</label>
+    <input id="adBanner" type="file" accept="image/*" onchange="adBannerPick(this)">
+    <p class="small" id="adBannerStatus"></p>
+    <label>Pay $${d.cost_usd.toFixed(2)} USDT BSC (BEP20) only to:</label>
+    <div class="mono">${esc(d.pay_address)}</div>
+    <label style="margin-top:10px">Payment proof — tx hash</label>
+    <input id="adProof" placeholder="0x… tx hash">
+    <button class="btn" onclick="adSubmit()">📣 Submit ad for review</button>
+    <p class="small" style="margin-top:8px">Every ad is reviewed before posting. Scam/misleading ads are rejected and payment refunded minus network fee.</p>
+    ${mine ? '<h3 style="margin-top:14px">Your ads</h3>'+mine : ''}`;
+}
+function adBannerPick(input){
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const img = new Image();
+  img.onload = () => {
+    const scale = Math.min(1, 1080 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width*scale); c.height = Math.round(img.height*scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    let q = 0.85, url = c.toDataURL('image/jpeg', q);
+    while (url.length > 650000 && q > 0.35){ q -= 0.15; url = c.toDataURL('image/jpeg', q); }
+    adBannerB64 = url.split(',')[1];
+    $('adBannerStatus').textContent = '✅ Banner ready ('+Math.round(adBannerB64.length*3/4/1024)+'KB)';
+    URL.revokeObjectURL(img.src);
+  };
+  img.src = URL.createObjectURL(f);
+}
+async function adSubmit(){
+  try{ const r = await api('/api/advertise', {title:$('adTitle').value,
+      link:$('adLink').value, description:$('adDesc').value,
+      banner_b64:adBannerB64, proof:$('adProof').value});
+    toast('📣 Ad submitted for review. You will be notified in the bot.');
+    adBannerB64=''; loadAdvertise();
+  }catch(e){ toast('❌ '+e.message); }
 }
 async function loadReferrals(){
   const d = await api('/api/referrals').catch(e=>({error:e.message}));
   if (d.error) return $('refBody').textContent = d.error;
   $('refBody').innerHTML = `<div class="big">${d.count}</div><div class="muted">people invited</div>
     <p style="margin:12px 0">Earn <b>$${d.bonus_usd.toFixed(2)}</b> per completed OTC/market sell by your invite,
-    <b>$${d.bonus_exchange_usd.toFixed(3)}</b> on exchange USDT + Airtm sells.<br>
-    Earned: <b>$${d.earned_usd.toFixed(2)}</b> · Balance: <b>$${d.balance_usd.toFixed(2)}</b></p>
+    <b>$${d.bonus_exchange_usd.toFixed(3)}</b> on exchange USDT + Airtm sells.</p>
+    <div class="rate"><span>Earned</span><b>$${d.earned_usd.toFixed(2)}</b></div>
+    <div class="rate"><span>Unpaid</span><b>$${(d.unpaid_usd ?? d.balance_usd).toFixed(2)}</b></div>
     <label>Your invite link</label><div class="mono">${esc(d.link)}</div>
     <button class="btn" style="margin-top:10px" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(d.link)}');toast('🔗 Link copied')">Copy invite link</button>`;
 }
@@ -376,6 +537,18 @@ async function loadAdmin(){
       ${['accept','reject','funded','release','refund'].map(a=>
         `<button class="btn2" onclick="adminEscrow('${esc(d.escrow.id)}','${a}')">${a}</button>`).join('')}</div>`
       : '<p class="muted">No active escrow.</p>'}
+    <h3 style="margin-top:14px">📣 Advertise (${d.advertise.users}/${d.advertise.min_users} users · ${d.advertise.open?'OPEN':'CLOSED'})</h3>
+    <div class="row">
+      <button class="btn2" onclick="adminAdToggle('auto')">Auto (250+)</button>
+      <button class="btn-green" onclick="adminAdToggle('open')">Force open</button>
+      <button class="btn-red" onclick="adminAdToggle('closed')">Force closed</button></div>
+    ${(d.pending_ads||[]).map(a=>`<div class="rate"><span><b>#${a.id} ${esc(a.title)}</b>
+      $${Number(a.cost_usd).toFixed(2)} · user ${a.user_id}${a.has_banner?' · 🖼 banner':''}<br>
+      <span class="small">${esc(a.description)}<br>${esc(a.link)}<br>Proof: ${esc(a.proof)}</span></span></div>
+      <div class="row" style="margin-bottom:8px">
+      <button class="btn-green" onclick="adminAd(${a.id},true)">✅ Approve & post</button>
+      <button class="btn-red" onclick="adminAd(${a.id},false)">❌ Reject</button></div>`).join('')
+      || '<p class="muted">No ads awaiting review.</p>'}
     <h3 style="margin-top:14px">📢 Broadcast announcement (bot DM, pinned 6h)</h3>
     <textarea id="bcMsg" rows="3" placeholder="Announcement text…"></textarea>
     <button class="btn" onclick="adminBroadcast()">Send to all users</button>
@@ -404,13 +577,18 @@ async function adminLiquidity(){ await api('/api/admin/buy-liquidity',
    buy_price_usd:parseFloat($('liqPrice').value||0)}); toast('✅ Liquidity cap saved'); }
 async function adminEscrow(id,action){ await api('/api/admin/escrow/decide',{escrow_id:id,action});
   toast('Escrow '+id+' → '+action); loadAdmin(); }
+async function adminAd(id,approve){ await api('/api/admin/advertise/decide',{ad_id:id,approve});
+  toast(approve?'📣 Ad approved — bot is posting it pinned 2h.':'❌ Ad rejected.'); loadAdmin(); }
+async function adminAdToggle(override){ const r=await api('/api/admin/advertise/toggle',{override});
+  toast('📣 Advertise: '+(r.advertise.open?'OPEN':'CLOSED')+' ('+r.advertise.users+' users)'); loadAdmin(); }
 async function adminBroadcast(){ const r=await api('/api/admin/broadcast',{message:$('bcMsg').value});
   toast(r.queued ? '📢 Announcement queued — the bot will send + pin it within seconds.' : `📢 Sent to ${r.sent}/${r.total} users`); $('bcMsg').value=''; }
 async function adminBan(ban){ await api('/api/admin/ban',{user_id:parseInt($('admUserId').value),ban});
   toast(ban?'🚫 Banned':'✅ Unbanned'); }
 async function adminTester(add){ const r=await api('/api/admin/testers',
   {user_id:parseInt($('admUserId').value),add}); toast('🧪 Testers: '+(r.testers.join(', ')||'none')); }
-if (token) start();
+function showConnect(){ $('splashSpin').classList.add('hidden'); $('auth').classList.remove('hidden'); }
+setTimeout(()=>{ if (token) start(); else showConnect(); }, 1600);
 </script>
 </body>
 </html>
