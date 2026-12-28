@@ -405,7 +405,7 @@ async function adminLiquidity(){ await api('/api/admin/buy-liquidity',
 async function adminEscrow(id,action){ await api('/api/admin/escrow/decide',{escrow_id:id,action});
   toast('Escrow '+id+' → '+action); loadAdmin(); }
 async function adminBroadcast(){ const r=await api('/api/admin/broadcast',{message:$('bcMsg').value});
-  toast(`📢 Sent to ${r.sent}/${r.total} users`); $('bcMsg').value=''; }
+  toast(r.queued ? '📢 Announcement queued — the bot will send + pin it within seconds.' : `📢 Sent to ${r.sent}/${r.total} users`); $('bcMsg').value=''; }
 async function adminBan(ban){ await api('/api/admin/ban',{user_id:parseInt($('admUserId').value),ban});
   toast(ban?'🚫 Banned':'✅ Unbanned'); }
 async function adminTester(add){ const r=await api('/api/admin/testers',
