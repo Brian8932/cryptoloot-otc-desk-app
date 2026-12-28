@@ -216,7 +216,7 @@ def can_use_closed(user_id):
 
 def wallet_balance(user_id):
     return q1("SELECT COALESCE(SUM(amount_usd),0) s FROM referral_credits "
-              "WHERE referrer_id=? AND paid_out=0", (user_id,))["s"]
+              "WHERE referrer_id=? AND paid_out=0 AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id=referral_credits.order_id AND o.status IN ('cancelled','rejected','expired'))", (user_id,))["s"]
 
 # ---------------- trust score, levels, tasks ----------------
 LEVELS = [(1, "Newbie", 0), (2, "Starter", 100), (3, "Trader", 300),
@@ -725,7 +725,7 @@ class handler(BaseHTTPRequestHandler):
             settle_due_task_claims()
             n = q1("SELECT COUNT(*) c FROM users WHERE referrer_id=?", (uid,))["c"]
             earned = q1("SELECT COALESCE(SUM(amount_usd),0) s FROM referral_credits "
-                        "WHERE referrer_id=?", (uid,))["s"]
+                        "WHERE referrer_id=? AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id=referral_credits.order_id AND o.status IN ('cancelled','rejected','expired'))", (uid,))["s"]
             return self._json({"count": n, "earned_usd": earned,
                                "unpaid_usd": wallet_balance(uid),
                                "balance_usd": wallet_balance(uid),
@@ -895,6 +895,9 @@ class handler(BaseHTTPRequestHandler):
                 "AND status='awaiting_deposit'", (oid, uid))
             if not rowcount:
                 raise ValueError("Order cannot be cancelled now.")
+            # auto-clear any unpaid credit tied to the cancelled order
+            db.execute("DELETE FROM referral_credits WHERE order_id=? AND paid_out=0", (oid,))
+            db.execute("UPDATE orders SET referral_paid=0 WHERE id=?", (oid,))
             queue("order_cancelled", {"order_id": oid, "user_id": uid,
                                       "username": user["username"]})
             return self._json({"ok": True})
