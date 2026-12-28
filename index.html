@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CryptoLoot OTC Desk</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#0d0d0f;--card:#1a1a1e;--card2:#232329;--orange:#ff7a00;--orange2:#ffa940;
+--text:#f5f5f7;--muted:#9a9aa3;--green:#2ecc71;--red:#e74c3c;--line:#2c2c33}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,'Segoe UI',Roboto,sans-serif;
+padding:14px 14px 92px;max-width:520px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+h2{font-size:17px;margin-bottom:10px} h3{font-size:15px;margin-bottom:8px}
+.muted{color:var(--muted);font-size:13px} .small{font-size:12px;color:var(--muted)}
+button{border:0;border-radius:12px;padding:13px;font-size:15px;font-weight:600;cursor:pointer;width:100%}
+.btn{background:linear-gradient(135deg,var(--orange),var(--orange2));color:#fff}
+.btn2{background:var(--card2);color:var(--text);border:1px solid var(--line)}
+.btn-red{background:#3a1d1d;color:#ff8a7a}.btn-green{background:#173a26;color:#5eeaa0}
+.row{display:flex;gap:10px}.row>*{flex:1}
+input,select,textarea{width:100%;background:var(--card2);border:1px solid var(--line);color:var(--text);
+border-radius:12px;padding:12px;font-size:15px;margin-bottom:10px}
+label{font-size:13px;color:var(--muted);display:block;margin-bottom:5px}
+.header{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.header img{width:52px;height:52px;border-radius:50%}
+.header .name{font-size:18px;font-weight:700}
+.pill{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700}
+.open{background:#173a26;color:#5eeaa0}.closed{background:#3a1d1d;color:#ff8a7a}
+.big{font-size:30px;font-weight:800}
+.rate{display:flex;justify-content:space-between;padding:10px 2px;border-bottom:1px solid var(--line);font-size:14px}
+.rate:last-child{border-bottom:0}
+.tab{display:none}.tab.active{display:block}
+nav{position:fixed;left:0;right:0;bottom:0;background:#141417;border-top:1px solid var(--line);
+display:flex;max-width:520px;margin:0 auto;padding:6px 4px calc(6px + env(safe-area-inset-bottom));z-index:10}
+nav button{background:none;color:var(--muted);font-size:11px;padding:6px 2px;border-radius:10px}
+nav button .ic{display:block;font-size:20px;margin-bottom:2px}
+nav button.active{color:var(--orange2)}
+nav button.centre .ic{background:linear-gradient(135deg,var(--orange),var(--orange2));color:#fff;
+width:46px;height:46px;line-height:46px;border-radius:50%;margin:-20px auto 2px;font-size:22px;
+box-shadow:0 4px 14px rgba(255,122,0,.45)}
+.toast{position:fixed;left:14px;right:14px;bottom:96px;max-width:492px;margin:0 auto;background:#26262d;
+border:1px solid var(--orange);color:var(--text);border-radius:12px;padding:12px 14px;font-size:14px;
+display:none;z-index:20;white-space:pre-wrap}
+.mono{font-family:monospace;word-break:break-all;background:var(--card2);border-radius:10px;padding:10px;font-size:13px}
+pre{white-space:pre-wrap;font-size:13px;line-height:1.5}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+
+<div id="auth" class="card" style="text-align:center;padding:28px 18px">
+  <img src="logo-main.png" style="width:88px;height:88px;border-radius:50%;margin-bottom:12px" alt="CryptoLoot">
+  <h2>CryptoLoot OTC Desk</h2>
+  <p class="muted" style="margin-bottom:16px">Connect your Telegram account to open the desk.
+  You'll be taken to the bot — tap <b>Start</b> there, then come back here.</p>
+  <button class="btn" id="connectBtn">🔗 Connect Telegram</button>
+  <p class="small" id="authStatus" style="margin-top:10px"></p>
+</div>
+
+<div id="app" class="hidden">
+  <!-- HOME -->
+  <section class="tab active" id="tab-home">
+    <div class="header">
+      <img src="logo-main.png" alt="CryptoLoot">
+      <div><div class="name" id="username">@…</div>
+      <span class="pill closed" id="deskPill">…</span>
+      <span class="small" id="supportHours"></span></div>
+    </div>
+    <div class="row">
+      <button class="btn" onclick="showSell()">💰 Sell to Desk</button>
+      <button class="btn2" onclick="toast('🛒 Buy from Desk\\n\\n🔜 Prices coming soon. For now the desk buys from you — tap Sell to Desk.')">🛒 Buy from Desk<br><span class="small">Coming soon</span></button>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>🧧 Red Packet</h3>
+      <p class="muted" style="margin-bottom:10px">Got a code from Maxie? Claim your reward into your wallet balance.</p>
+      <div class="row"><input id="rpCode" placeholder="Enter code" style="text-transform:uppercase;margin:0">
+      <button class="btn" style="flex:0 0 110px" onclick="claimRP()">Claim</button></div>
+    </div>
+    <div class="row">
+      <button class="btn2" onclick="toast('📣 Advertise\\n\\n🔜 Coming soon.')">📣 Advertise<br><span class="small">Coming soon</span></button>
+      <button class="btn2" onclick="openLink('https://t.me/Bitmaxie')">🔑 Sell Accounts<br><span class="small">LinkedIn · Tinder — DM @Bitmaxie</span></button>
+    </div>
+    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy At</h3><div id="rates"></div>
+      <p class="small" id="ratesNote" style="margin-top:8px"></p></div>
+    <div class="card hidden" id="adminCard">
+      <h3>👑 Admin Dashboard</h3>
+      <div id="adminBody" class="muted">Loading…</div>
+    </div>
+  </section>
+
+  <!-- SELL -->
+  <section class="tab" id="tab-sell">
+    <h2>💰 Sell to Desk</h2>
+    <div class="card" id="sellForm">
+      <label>Asset</label><select id="sellSymbol"></select>
+      <label>Amount</label><input id="sellAmount" type="number" inputmode="decimal" placeholder="e.g. 500">
+      <button class="btn2" onclick="getQuote()">Get quote</button>
+      <div id="quoteBox" style="margin-top:12px"></div>
+      <div id="payoutBox" class="hidden" style="margin-top:12px">
+        <label>Pay me via</label>
+        <select id="payoutMethod">
+          <option value="mpesa">📱 M-Pesa (KSh)</option>
+          <option value="binance">🟡 Binance UID (USD)</option>
+          <option value="usdt">💲 USDT wallet (USD)</option>
+        </select>
+        <label>Payout detail</label>
+        <input id="payoutDetail" placeholder="M-Pesa number + name / Binance UID / USDT address + network">
+        <label style="display:flex;gap:8px;align-items:flex-start">
+          <input type="checkbox" id="agree" style="width:auto;margin-top:2px">
+          <span>I agree to the Terms &amp; Conditions</span></label>
+        <button class="btn" onclick="createOrder()">✅ Create order</button>
+      </div>
+    </div>
+    <div class="card hidden" id="orderBox"></div>
+    <button class="btn2" onclick="go('home')">⬅️ Back</button>
+  </section>
+
+  <!-- ORDERS -->
+  <section class="tab" id="tab-orders">
+    <h2>🧾 My Orders</h2>
+    <div class="card" id="ordersList">Loading…</div>
+    <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre id="terms">Loading…</pre></div>
+    <div class="card"><h3>🆘 Support</h3>
+      <p class="muted" style="margin-bottom:10px">Replies come in the bot DM. Include your order ID if it's about an order. Never send PIN/OTP/seed phrase.</p>
+      <textarea id="supportMsg" rows="3" placeholder="Type your message…"></textarea>
+      <button class="btn" onclick="sendSupport()">Send to support</button></div>
+  </section>
+
+  <!-- ESCROW -->
+  <section class="tab" id="tab-escrow">
+    <h2>🤝 Escrow</h2>
+    <div class="card" id="escrowBody">Loading…</div>
+  </section>
+
+  <!-- REFERRALS -->
+  <section class="tab" id="tab-referrals">
+    <h2>👥 Referrals</h2>
+    <div class="card" id="refBody">Loading…</div>
+  </section>
+
+  <!-- WALLET -->
+  <section class="tab" id="tab-wallet">
+    <h2>👛 Wallet</h2>
+    <div class="card">
+      <div class="muted">Balance (referrals + red packets)</div>
+      <div class="big" id="balance">$0.00</div>
+      <p class="small">Withdraw from $2 · fee $0.10 · BSC USDT or M-Pesa</p>
+      <div style="margin-top:14px">
+        <label>Amount (USD)</label><input id="wdAmount" type="number" inputmode="decimal" placeholder="2">
+        <label>Payout</label>
+        <select id="wdMethod"><option value="bsc">💲 BSC USDT address</option>
+        <option value="mpesa">📱 M-Pesa</option></select>
+        <label>Detail</label><input id="wdDetail" placeholder="0x… address / M-Pesa number + name">
+        <button class="btn" onclick="withdraw()">🏧 Request withdrawal</button>
+      </div>
+    </div>
+    <div class="card"><h3>History</h3><div id="history">Loading…</div></div>
+  </section>
+</div>
+
+<nav id="nav" class="hidden">
+  <button data-tab="home" class="active" onclick="go('home')"><span class="ic">🏠</span>Home</button>
+  <button data-tab="orders" onclick="go('orders')"><span class="ic">🧾</span>Orders</button>
+  <button data-tab="escrow" class="centre" onclick="go('escrow')"><span class="ic">🤝</span>Escrow</button>
+  <button data-tab="referrals" onclick="go('referrals')"><span class="ic">👥</span>Referrals</button>
+  <button data-tab="wallet" onclick="go('wallet')"><span class="ic">👛</span>Wallet</button>
+</nav>
+<div class="toast" id="toast"></div>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+let token = localStorage.getItem('clotd_token') || '';
+let me = null, rates = [];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block';
+  clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none', 4500); }
+function openLink(url){ if (tg && tg.openTelegramLink) tg.openTelegramLink(url); else window.open(url,'_blank'); }
+async function api(path, body){
+  const r = await fetch(path, {method: body ? 'POST' : 'GET',
+    headers: {'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token} : {})},
+    body: body ? JSON.stringify(body) : undefined});
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+  return d;
+}
+function go(tab){
+  document.querySelectorAll('.tab').forEach(s=>s.classList.remove('active'));
+  $('tab-'+tab).classList.add('active');
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active', b.dataset.tab===tab));
+  window.scrollTo(0,0);
+  if (tab==='orders') loadOrders();
+  if (tab==='escrow') loadEscrow();
+  if (tab==='referrals') loadReferrals();
+  if (tab==='wallet') loadWallet();
+}
+async function connect(){
+  $('authStatus').textContent = 'Preparing sign-in…';
+  try{
+    const {nonce, link} = await api('/api/auth/nonce', {});
+    openLink(link);
+    $('authStatus').textContent = 'Tap Start in the bot, then return here. Waiting…';
+    for (let i=0;i<90;i++){
+      await new Promise(r=>setTimeout(r,2000));
+      const d = await api('/api/auth/poll', {nonce}).catch(e=>({error:e.message}));
+      if (d.token){ token=d.token; localStorage.setItem('clotd_token',token); return start(); }
+      if (d.error){ $('authStatus').textContent = d.error; return; }
+    }
+    $('authStatus').textContent = 'Timed out — tap Connect again.';
+  }catch(e){ $('authStatus').textContent = e.message; }
+}
+$('connectBtn').onclick = connect;
+async function start(){
+  try{ me = await api('/api/me'); }
+  catch(e){ token=''; localStorage.removeItem('clotd_token'); return; }
+  $('auth').classList.add('hidden'); $('app').classList.remove('hidden'); $('nav').classList.remove('hidden');
+  $('username').textContent = me.username ? '@'+me.username : (me.first_name || 'Trader');
+  const pill=$('deskPill');
+  pill.textContent = me.desk_open ? '🟢 Desk OPEN' : '🔴 Desk CLOSED';
+  pill.className = 'pill ' + (me.desk_open ? 'open' : 'closed');
+  $('supportHours').textContent = 'Support ' + me.support_hours;
+  await loadRates();
+  if (me.is_admin){ $('adminCard').classList.remove('hidden'); loadAdmin(); }
+}
+async function loadRates(){
+  const d = await api('/api/rates'); rates = d.tokens;
+  $('rates').innerHTML = rates.map(t =>
+    `<div class="rate"><span><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span>
+     <span>${t.category==='soon' ? '🔜 coming soon' : esc(t.price_display)}</span></div>`).join('');
+  $('ratesNote').textContent = `Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
+  $('sellSymbol').innerHTML = rates.filter(t=>t.category!=='soon')
+    .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_display)}</option>`).join('');
+}
+function showSell(){ go('sell'); }
+async function getQuote(){
+  try{
+    const q = await api('/api/quote', {symbol:$('sellSymbol').value, amount:parseFloat($('sellAmount').value)});
+    $('quoteBox').innerHTML = `<div class="mono">You sell <b>${q.amount} ${esc(q.symbol)}</b> @ ${esc(q.display)}<br>
+      You receive <b>KSh ${q.total_kes.toFixed(2)}</b> on M-Pesa, or <b>$${q.total_usd.toFixed(2)}</b> via Binance/USDT</div>`;
+    $('payoutBox').classList.remove('hidden');
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function createOrder(){
+  if (!$('agree').checked) return toast('Please agree to the Terms first.');
+  try{
+    const o = await api('/api/orders', {symbol:$('sellSymbol').value,
+      amount:parseFloat($('sellAmount').value), payout_method:$('payoutMethod').value,
+      payout_detail:$('payoutDetail').value});
+    $('orderBox').classList.remove('hidden');
+    $('orderBox').innerHTML = `<h3>✅ Order ${esc(o.order_id)} created</h3>
+      <p class="muted">Price locked for ${o.expiry_minutes} minutes. You receive
+      <b>KSh ${o.total_kes.toFixed(2)} / $${o.total_usd.toFixed(2)}</b>.</p>
+      <p style="margin:10px 0">Send the asset to:</p><div class="mono">${esc(o.deposit_info)}</div>
+      <p style="margin:10px 0">Reference / memo: <b>${esc(o.order_id)}</b></p>
+      <label>Proof — tx hash / sender username (screenshot: send in bot DM)</label>
+      <input id="proofText" placeholder="tx hash or @username">
+      <button class="btn" onclick="submitProof('${esc(o.order_id)}')">📥 Submit proof</button>
+      <button class="btn2" style="margin-top:8px" onclick="cancelOrder('${esc(o.order_id)}')">❌ Cancel order</button>`;
+    $('orderBox').scrollIntoView({behavior:'smooth'});
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function submitProof(oid){
+  try{ await api('/api/orders/proof', {order_id:oid, proof:$('proofText').value});
+    toast('📥 Proof received — verifying. You will be notified in the bot when paid.'); go('orders');
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function cancelOrder(oid){
+  try{ await api('/api/orders/cancel', {order_id:oid}); toast('🚫 Order '+oid+' cancelled. Do not send anything.');
+    $('orderBox').classList.add('hidden');
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function claimRP(){
+  try{ const r = await api('/api/redpacket/claim', {code:$('rpCode').value});
+    toast(`🧧 You claimed $${r.amount_usd.toFixed(2)}! Wallet balance: $${r.balance_usd.toFixed(2)}`);
+    $('rpCode').value='';
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function loadOrders(){
+  const d = await api('/api/orders').catch(e=>({orders:[],error:e.message}));
+  $('ordersList').innerHTML = d.orders.length ? d.orders.map(o =>
+    `<div class="rate"><span><b>${esc(o.id)}</b> · ${o.amount} ${esc(o.symbol)}</span>
+     <span>KSh ${Number(o.total_kes).toFixed(2)} · ${esc(o.status)}</span></div>`).join('')
+    : '<span class="muted">No orders yet. Tap Sell to Desk on Home.</span>';
+  const t = await api('/api/terms').catch(()=>({terms:''}));
+  $('terms').textContent = t.terms;
+}
+async function sendSupport(){
+  try{ await api('/api/support', {message:$('supportMsg').value});
+    $('supportMsg').value=''; toast('✅ Message sent to support. Replies come in the bot DM.');
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function loadEscrow(){
+  const d = await api('/api/escrow').catch(e=>({error:e.message}));
+  let html = `<p>Trade safely with another user — Maxie holds the money until both sides complete.</p>
+    <p class="muted" style="margin:10px 0">• Fee <b>${d.fee_pct}%</b> (buyer pays price + fee, seller receives full price)<br>
+    • Minimum <b>$${d.min_usd}</b> · Hold: USDT BSC (BEP20) or M-Pesa<br>
+    • Only <b>one escrow at a time</b><br>
+    • Maxie has 10 minutes to accept; buyer then has 10 minutes to send<br>
+    • Release on the same rail received (anti money-laundering)</p>`;
+  if (d.mine) html += `<div class="mono">Your escrow ${esc(d.mine.id)} · ${esc(d.mine.item)} ·
+    $${Number(d.mine.amount_usd).toFixed(2)} · status: ${esc(d.mine.status)}</div>`;
+  else if (d.busy) html += '<p>🔴 An escrow is currently pending/ongoing. Try again when it finishes.</p>';
+  html += `<button class="btn" style="margin-top:12px" onclick="openLink('${d.bot_link}')">🤝 Open escrow in bot</button>`;
+  $('escrowBody').innerHTML = html;
+}
+async function loadReferrals(){
+  const d = await api('/api/referrals').catch(e=>({error:e.message}));
+  if (d.error) return $('refBody').textContent = d.error;
+  $('refBody').innerHTML = `<div class="big">${d.count}</div><div class="muted">people invited</div>
+    <p style="margin:12px 0">Earn <b>$${d.bonus_usd.toFixed(2)}</b> per completed OTC/market sell by your invite,
+    <b>$${d.bonus_exchange_usd.toFixed(3)}</b> on exchange USDT + Airtm sells.<br>
+    Earned: <b>$${d.earned_usd.toFixed(2)}</b> · Balance: <b>$${d.balance_usd.toFixed(2)}</b></p>
+    <label>Your invite link</label><div class="mono">${esc(d.link)}</div>
+    <button class="btn" style="margin-top:10px" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(d.link)}');toast('🔗 Link copied')">Copy invite link</button>`;
+}
+async function loadWallet(){
+  const d = await api('/api/wallet').catch(e=>({error:e.message}));
+  if (d.error) return;
+  $('balance').textContent = '$' + d.balance_usd.toFixed(2);
+  const hist = d.history.map(c => `<div class="rate"><span>${esc(c.order_id||'credit')}</span>
+    <span>$${Number(c.amount_usd).toFixed(3)} ${c.paid_out?'· paid out':''}</span></div>`).join('');
+  const wds = d.withdrawals.map(w => `<div class="rate"><span>🏧 ${esc(w.id)}</span>
+    <span>$${Number(w.amount_usd).toFixed(2)} · ${esc(w.status)}</span></div>`).join('');
+  $('history').innerHTML = (hist + wds) || '<span class="muted">No history yet.</span>';
+}
+async function withdraw(){
+  try{ const r = await api('/api/withdraw', {amount:parseFloat($('wdAmount').value),
+      method:$('wdMethod').value, detail:$('wdDetail').value});
+    toast(`🏧 Withdrawal ${r.withdrawal_id} requested — you receive $${r.receive_usd.toFixed(2)}.`);
+    loadWallet();
+  }catch(e){ toast('❌ '+e.message); }
+}
+/* ---------- Admin ---------- */
+async function loadAdmin(){
+  const d = await api('/api/admin/overview').catch(e=>({error:e.message}));
+  if (d.error) return $('adminBody').textContent = d.error;
+  const orders = d.pending_orders.map(o => `<div class="rate"><span><b>${esc(o.id)}</b>
+    ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br>
+    <span class="small">${esc(o.payout_method)} → ${esc(o.payout_detail)}<br>Proof: ${esc(o.proof)}</span></span></div>
+    <div class="row" style="margin-bottom:8px">
+      <button class="btn-green" onclick="adminOrder('${esc(o.id)}','paid')">✅ Paid</button>
+      <button class="btn-red" onclick="adminOrder('${esc(o.id)}','rejected')">❌ Reject</button></div>`).join('');
+  const packets = d.red_packets.map(p => `<div class="rate"><span>🧧 <b>${esc(p.code)}</b>
+    $${Number(p.pool_usd).toFixed(2)} ${esc(p.mode)} · ${p.claimed_count}/${p.max_users} claimed
+    <br><span class="small">${p.claims.map(c=>'@'+esc(c.username||c.user_id)+' $'+Number(c.amount_usd).toFixed(2)).join(', ')}</span></span></div>`).join('');
+  $('adminBody').innerHTML = `
+    <div class="row"><button class="${d.desk_open?'btn-red':'btn-green'}" onclick="adminDesk(${!d.desk_open})">
+      ${d.desk_open?'🔴 Close desk':'🟢 Open desk'}</button></div>
+    <p class="small" style="margin:10px 0">Users ${d.ledger.users} · Paid orders ${d.ledger.paid_count} ·
+    $${d.ledger.paid_usd.toFixed(2)} / KSh ${d.ledger.paid_kes.toFixed(2)} paid out · Testers: ${d.testers.join(', ')||'none'}</p>
+    <h3>Pending orders</h3>${orders || '<p class="muted">None 🎉</p>'}
+    <h3 style="margin-top:14px">🧧 Create red packet</h3>
+    <div class="row"><input id="rpPool" type="number" placeholder="Pool $" value="2">
+      <input id="rpMax" type="number" placeholder="Max users 1-10" value="10"></div>
+    <div class="row"><select id="rpMode"><option value="random">Random split</option>
+      <option value="equal">Equal split</option></select>
+      <input id="rpNewCode" placeholder="Code"></div>
+    <input id="rpExpiry" type="number" placeholder="Expiry hours (optional)">
+    <button class="btn" onclick="adminRP()">Create red packet</button>
+    <div style="margin-top:8px">${packets}</div>
+    <h3 style="margin-top:14px">📊 Edit rate</h3>
+    <select id="admSymbol">${d.tokens.map(t=>`<option>${esc(t.symbol)}</option>`).join('')}</select>
+    <div class="row"><input id="admKes" type="number" placeholder="KSh each">
+      <input id="admUsd" type="number" placeholder="USD each"></div>
+    <button class="btn2" onclick="adminRate()">Save rate</button>
+    <h3 style="margin-top:14px">🛒 Buy liquidity cap (for Buy launch)</h3>
+    <div class="row"><input id="liqCap" type="number" placeholder="Max amount you hold">
+      <input id="liqPrice" type="number" placeholder="Buy price USD"></div>
+    <button class="btn2" onclick="adminLiquidity()">Save cap for selected asset</button>
+    <h3 style="margin-top:14px">🤝 Escrow control</h3>
+    ${d.escrow ? `<p class="muted">${esc(d.escrow.id)} · ${esc(d.escrow.item)} ·
+      $${Number(d.escrow.amount_usd).toFixed(2)} · ${esc(d.escrow.status)}</p>
+      <div class="row" style="flex-wrap:wrap">
+      ${['accept','reject','funded','release','refund'].map(a=>
+        `<button class="btn2" onclick="adminEscrow('${esc(d.escrow.id)}','${a}')">${a}</button>`).join('')}</div>`
+      : '<p class="muted">No active escrow.</p>'}
+    <h3 style="margin-top:14px">📢 Broadcast announcement (bot DM, pinned 6h)</h3>
+    <textarea id="bcMsg" rows="3" placeholder="Announcement text…"></textarea>
+    <button class="btn" onclick="adminBroadcast()">Send to all users</button>
+    <h3 style="margin-top:14px">👤 Ban / tester</h3>
+    <input id="admUserId" type="number" placeholder="Telegram user ID">
+    <div class="row"><button class="btn-red" onclick="adminBan(true)">Ban</button>
+      <button class="btn2" onclick="adminBan(false)">Unban</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn2" onclick="adminTester(true)">Add tester</button>
+      <button class="btn2" onclick="adminTester(false)">Remove tester</button></div>`;
+}
+async function adminDesk(open){ await api('/api/admin/desk',{open}); toast(open?'🟢 Desk OPEN':'🔴 Desk CLOSED'); start(); }
+async function adminOrder(id,decision){ await api('/api/admin/orders/decide',{order_id:id,decision});
+  toast('Order '+id+' → '+decision); loadAdmin(); }
+async function adminRP(){ try{ const r=await api('/api/admin/redpackets',
+  {pool_usd:parseFloat($('rpPool').value),max_users:parseInt($('rpMax').value),
+   mode:$('rpMode').value,code:$('rpNewCode').value,
+   expiry_hours:$('rpExpiry').value?parseFloat($('rpExpiry').value):null});
+  toast('🧧 Red packet '+r.packet.code+' created'); loadAdmin();
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminRate(){ const body={symbol:$('admSymbol').value};
+  if ($('admKes').value) body.price_kes=parseFloat($('admKes').value);
+  if ($('admUsd').value) body.price_usd=parseFloat($('admUsd').value);
+  await api('/api/admin/rates',body); toast('✅ Rate saved'); loadRates(); }
+async function adminLiquidity(){ await api('/api/admin/buy-liquidity',
+  {symbol:$('admSymbol').value,cap_amount:parseFloat($('liqCap').value||0),
+   buy_price_usd:parseFloat($('liqPrice').value||0)}); toast('✅ Liquidity cap saved'); }
+async function adminEscrow(id,action){ await api('/api/admin/escrow/decide',{escrow_id:id,action});
+  toast('Escrow '+id+' → '+action); loadAdmin(); }
+async function adminBroadcast(){ const r=await api('/api/admin/broadcast',{message:$('bcMsg').value});
+  toast(`📢 Sent to ${r.sent}/${r.total} users`); $('bcMsg').value=''; }
+async function adminBan(ban){ await api('/api/admin/ban',{user_id:parseInt($('admUserId').value),ban});
+  toast(ban?'🚫 Banned':'✅ Unbanned'); }
+async function adminTester(add){ const r=await api('/api/admin/testers',
+  {user_id:parseInt($('admUserId').value),add}); toast('🧪 Testers: '+(r.testers.join(', ')||'none')); }
+if (token) start();
+</script>
+</body>
+</html>
