@@ -37,6 +37,9 @@ ADVERTISE_BSC = "0x43594ab1cc1eae018c14ae3bddba2c842621d057"
 ADVERTISE_MIN_USERS = 250
 ADVERTISE_PRICE_PER_USER = 0.04
 ADVERTISE_BANNER_MAX = 500 * 1024
+ADVERTISE_TASK_REWARD = 0.02
+TASK_VERIFY_SECONDS = 300
+IMAGE_MAX_BYTES = 500 * 1024
 
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
@@ -49,12 +52,14 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 7. Send only assets you own. The desk may decline, limit or cancel any order, and may ask for extra verification.
 8. 🛡 Scam warning: never share PIN, OTP, password or seed phrase — the desk will never ask. Admins never DM first asking for money. Only use the official bot/app; fake bots and "support" accounts are scams. Example: if Mike or Joy messages you claiming to be desk support asking for a seed phrase, it is a scam — block them.
 9. Payment time: 1 minute to 6 hours after your deposit is verified, during desk hours.
-10. Referrals & red packets: bonus $0.02 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code; rewards land in your wallet balance. Withdrawals: minimum $2, fee $0.10, BSC USDT or M-Pesa.
-11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Maxie holds the money. Fee 5% paid by the buyer on top of the price; seller receives the full price. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Maxie then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Maxie decides from evidence and his decision is final.
-12. 📣 Advertise: advertising opens once the desk reaches 250 users. Price is $0.04 per user reached ($10 at 250 users, $20 at 500), paid in USDT on BSC (BEP20) only to the address shown in the app. You submit banner, link, short description and payment proof; every ad is reviewed before posting and may be rejected (scams, impersonation, illegal or misleading ads are rejected; payment for a rejected ad is refunded to your sending wallet minus network fee). Approved ads are posted once to all users' bot DM and pinned for 2 hours — ads are not repeated and users are not paid for viewing. You are responsible for what you advertise.
-13. By creating an order, claiming a red packet, opening/joining an escrow or submitting an ad you accept these terms.
+10. Referrals, red packets & wallet: bonus $0.02 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code. Referral, red packet and task rewards land in your wallet balance. Withdrawals: minimum $2, fee $0.10, BSC USDT or M-Pesa.
+11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% paid by the buyer on top of the price; seller receives the full price. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
+12. 🎯 Tasks: tasks live on the Referrals page. Tap a task, complete it (e.g. follow/join the linked channel, group or account), then wait — verification takes about 5 minutes ("Updating… verifying") before the reward credits to your wallet balance. One claim per user per task; tasks are first come, first served and close when all spots are taken. Do not unfollow/leave immediately after claiming, use bots/multi-accounts, or fake completion — abuse means reward removal, trust-score loss and possible ban.
+13. 📣 Advertise (advertiser tasks): advertising opens once the desk reaches 250 users. Price is $0.04 per user ($10 at 250 users, $20 at 500), paid in USDT on BSC (BEP20) only to the address shown in the app. You submit your social/group link, a short description, payment screenshot and tx hash; every advert is reviewed before approval and may be rejected (scams, impersonation, illegal or misleading adverts are rejected; payment for a rejected advert is refunded to your sending wallet minus network fee). Approved adverts become a task on the Referrals page: each user who completes it earns $0.02 and the desk keeps $0.02 per user as commission (e.g. $10 buys 250 completions: $5 to users, $5 commission). Spots are first come, first served; a bot message tells users a new task is available. You are responsible for what you advertise.
+14. 🛡 Trust score & levels: every user starts at 500/1000 trust. Completed sells, escrows, tasks, referrals and daily check-ins raise your trust and XP/level; cancelled/rejected orders, lost disputes and abuse lower trust. Banned users drop to 0. Admin may adjust trust for abuse or mistakes. Trust/levels are reputation only — they are not money and cannot be withdrawn or transferred.
+15. By creating an order, claiming a red packet or task, opening/joining an escrow or submitting an advert you accept these terms.
 
-❓ How it works: Sell to Desk → pick asset → amount → payout detail → agree → send asset to deposit details shown → submit proof → desk verifies and pays. Most orders paid within minutes in desk hours."""
+"""
 
 
 # ---------------- Turso client ----------------
@@ -146,11 +151,41 @@ def ensure_schema():
         "created_at INTEGER, decided_at INTEGER, posted_at INTEGER)",
         "ALTER TABLE escrows ADD COLUMN join_code TEXT",
         "ALTER TABLE escrows ADD COLUMN buyer_payout_detail TEXT DEFAULT ''",
+        "CREATE TABLE IF NOT EXISTS user_activity("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT,"
+        "trust_points INTEGER DEFAULT 0, xp INTEGER DEFAULT 0, ref TEXT DEFAULT '',"
+        "created_at INTEGER, UNIQUE(user_id, kind, ref))",
+        "CREATE TABLE IF NOT EXISTS tasks("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, description TEXT DEFAULT '',"
+        "link TEXT, reward_usd REAL DEFAULT 0.01, max_completions INTEGER DEFAULT 0,"
+        "completed_count INTEGER DEFAULT 0, active INTEGER DEFAULT 1,"
+        "source TEXT DEFAULT 'admin', ad_id INTEGER, created_by INTEGER, created_at INTEGER)",
+        "CREATE TABLE IF NOT EXISTS task_claims("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, user_id INTEGER,"
+        "status TEXT DEFAULT 'verifying', started_at INTEGER, verify_at INTEGER,"
+        "credited_at INTEGER, UNIQUE(task_id, user_id))",
+        "ALTER TABLE orders ADD COLUMN proof_image_b64 TEXT DEFAULT ''",
+        "ALTER TABLE orders ADD COLUMN proof_image_mime TEXT DEFAULT ''",
+        "ALTER TABLE advertisements ADD COLUMN screenshot_b64 TEXT DEFAULT ''",
+        "ALTER TABLE advertisements ADD COLUMN screenshot_mime TEXT DEFAULT ''",
+        "ALTER TABLE advertisements ADD COLUMN task_id INTEGER",
+        "ALTER TABLE advertisements ADD COLUMN max_completions INTEGER DEFAULT 0",
+        "ALTER TABLE advertisements ADD COLUMN reward_per_user REAL DEFAULT 0.02",
     ):
         try:
             db.execute(ddl)
         except Exception:
             pass  # column already exists etc.
+    try:
+        if not q1("SELECT id FROM tasks WHERE link='https://t.me/crypto_loot001'"):
+            db.execute("INSERT INTO tasks(title,description,link,reward_usd,"
+                       "max_completions,active,source,created_at) "
+                       "VALUES(?,?,?,?,?,1,'admin',?)",
+                       ("Follow Our TG Channel",
+                        "Join the CryptoLoot Telegram channel",
+                        "https://t.me/crypto_loot001", 0.01, 0, int(time.time())))
+    except Exception:
+        pass
     _schema_done = True
 
 
@@ -182,6 +217,198 @@ def can_use_closed(user_id):
 def wallet_balance(user_id):
     return q1("SELECT COALESCE(SUM(amount_usd),0) s FROM referral_credits "
               "WHERE referrer_id=? AND paid_out=0", (user_id,))["s"]
+
+# ---------------- trust score, levels, tasks ----------------
+LEVELS = [(1, "Newbie", 0), (2, "Starter", 100), (3, "Trader", 300),
+          (4, "Regular", 600), (5, "Pro", 1000), (6, "Expert", 1600),
+          (7, "Veteran", 2500), (8, "Elite", 4000), (9, "Master", 6000),
+          (10, "Legend", 10000)]
+
+
+def _eat_date(ts=None):
+    return time.strftime("%Y-%m-%d", time.gmtime((ts or time.time()) + 3 * 3600))
+
+
+def record_activity(user_id, kind, trust_points=0, xp=0, ref=""):
+    _, rowcount, _ = db.execute(
+        "INSERT OR IGNORE INTO user_activity(user_id,kind,trust_points,xp,ref,created_at)"
+        " VALUES(?,?,?,?,?,?)",
+        (user_id, kind, int(trust_points), int(xp), str(ref), int(time.time())))
+    return bool(rowcount)
+
+
+def daily_checkin(user_id):
+    ensure_schema()
+    return record_activity(user_id, "checkin", 1, 5, _eat_date())
+
+
+def _count(sql, args):
+    return q1(sql, args)["c"]
+
+
+def trust_profile(user_id):
+    ensure_schema()
+    u = q1("SELECT banned FROM users WHERE id=?", (user_id,))
+    paid = _count("SELECT COUNT(*) c FROM orders WHERE user_id=? AND status='paid'", (user_id,))
+    cancelled = _count("SELECT COUNT(*) c FROM orders WHERE user_id=? AND status='cancelled'", (user_id,))
+    rejected = _count("SELECT COUNT(*) c FROM orders WHERE user_id=? AND status='rejected'", (user_id,))
+    esc_done = _count("SELECT COUNT(*) c FROM escrows WHERE status IN ('released','completed') "
+                      "AND (buyer_id=? OR seller_id=?)", (user_id, user_id))
+    esc_refunded_seller = _count("SELECT COUNT(*) c FROM escrows WHERE status='refunded' "
+                                 "AND seller_id=?", (user_id,))
+    tasks_done = _count("SELECT COUNT(*) c FROM task_claims WHERE user_id=? AND status='credited'",
+                        (user_id,))
+    refs = _count("SELECT COUNT(*) c FROM users WHERE referrer_id=?", (user_id,))
+    packets = _count("SELECT COUNT(*) c FROM red_packet_claims WHERE user_id=?", (user_id,))
+    act = q1("SELECT COALESCE(SUM(trust_points),0) t, COALESCE(SUM(xp),0) x "
+             "FROM user_activity WHERE user_id=?", (user_id,))
+    dates = {r["ref"] for r in q(
+        "SELECT ref FROM user_activity WHERE user_id=? AND kind='checkin'", (user_id,))}
+    import datetime as _dt
+    streak = 0
+    d = _dt.date.fromisoformat(_eat_date())
+    if _eat_date() not in dates:
+        d -= _dt.timedelta(days=1)
+    while d.isoformat() in dates:
+        streak += 1
+        d -= _dt.timedelta(days=1)
+    trust = (500 + min(paid * 10, 200) + min(esc_done * 25, 150)
+             + min(tasks_done * 2, 100) + min(refs * 5, 100) + min(packets, 20)
+             + (act["t"] or 0) - min(cancelled * 5, 100) - min(rejected * 10, 100)
+             - esc_refunded_seller * 20)
+    if u and u["banned"]:
+        trust = 0
+    trust = max(0, min(1000, int(trust)))
+    xp = max(0, paid * 50 + esc_done * 100 + tasks_done * 10 + refs * 20
+             + packets * 5 + (act["x"] or 0) - cancelled * 10)
+    level, name, floor, nxt = LEVELS[0][0], LEVELS[0][1], 0, None
+    for i, (lv, nm, need) in enumerate(LEVELS):
+        if xp >= need:
+            level, name, floor = lv, nm, need
+            nxt = LEVELS[i + 1][2] if i + 1 < len(LEVELS) else None
+    progress = 100 if nxt is None else round((xp - floor) * 100 / (nxt - floor))
+    return {"trust": trust, "trust_max": 1000, "level": level, "level_name": name,
+            "xp": xp, "xp_floor": floor, "xp_next": nxt, "progress_pct": progress,
+            "checkin_streak": streak, "paid_orders": paid, "escrows_done": esc_done,
+            "tasks_done": tasks_done, "referrals": refs}
+
+
+def validate_image_b64(data_b64, label="Screenshot"):
+    import base64 as _b64
+    raw_b64 = str(data_b64 or "")
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    if not raw_b64:
+        raise ValueError(f"{label} is required — upload a JPG/PNG screenshot.")
+    try:
+        raw = _b64.b64decode(raw_b64, validate=True)
+    except Exception:
+        raise ValueError(f"{label} could not be read — upload a JPG/PNG.")
+    if len(raw) > IMAGE_MAX_BYTES:
+        raise ValueError(f"{label} too big — max 500KB. The app compresses it; try a smaller image.")
+    if raw[:3] == b"\xff\xd8\xff":
+        return raw_b64, "image/jpeg"
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw_b64, "image/png"
+    raise ValueError(f"{label} must be a JPG or PNG image.")
+
+
+def deposit_copy(deposit_info):
+    import re
+    text = (deposit_info or "").replace("<code>", " ").replace("</code>", " ")
+    m = re.search(r"0x[0-9a-fA-F]{40}", text) or \
+        re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", text) or \
+        re.search(r"\b\d{6,}\b", text) or \
+        re.search(r"\b[A-Z0-9]{30,}\b", text) or \
+        re.search(r"\bme1[0-9a-z]{20,}\b", text)
+    return m.group(0) if m else ""
+
+
+def task_public(t, uid):
+    claim = q1("SELECT * FROM task_claims WHERE task_id=? AND user_id=?", (t["id"], uid))
+    d = dict(t)
+    d["spots_left"] = (None if not t["max_completions"]
+                       else max(0, t["max_completions"] - t["completed_count"]))
+    d["my_status"] = claim["status"] if claim else None
+    d["verify_at"] = claim["verify_at"] if claim else None
+    d["seconds_left"] = (max(0, claim["verify_at"] - int(time.time()))
+                         if claim and claim["status"] == "verifying" else 0)
+    return d
+
+
+def list_tasks(uid):
+    ensure_schema()
+    settle_due_task_claims()
+    return [task_public(t, uid) for t in q(
+        "SELECT * FROM tasks WHERE active=1 ORDER BY id")]
+
+
+def start_task(uid, task_id):
+    ensure_schema()
+    settle_due_task_claims()
+    t = q1("SELECT * FROM tasks WHERE id=? AND active=1", (task_id,))
+    if not t:
+        raise ValueError("Task not available.")
+    existing = q1("SELECT * FROM task_claims WHERE task_id=? AND user_id=?",
+                  (task_id, uid))
+    if existing:
+        if existing["status"] == "credited":
+            raise ValueError("You already completed this task — one claim per user.")
+        return task_public(t, uid)
+    _, rowcount, _ = db.execute(
+        "UPDATE tasks SET completed_count=completed_count+1 WHERE id=? "
+        "AND active=1 AND (max_completions=0 OR completed_count<max_completions)",
+        (task_id,))
+    if not rowcount:
+        raise ValueError("This task is fully claimed (first come, first served).")
+    try:
+        db.execute("INSERT INTO task_claims(task_id,user_id,status,started_at,verify_at)"
+                   " VALUES(?,?,'verifying',?,?)",
+                   (task_id, uid, int(time.time()),
+                    int(time.time()) + TASK_VERIFY_SECONDS))
+    except Exception:
+        db.execute("UPDATE tasks SET completed_count=completed_count-1 WHERE id=?", (task_id,))
+        raise ValueError("You already started this task — one claim per user.")
+    return task_public(q1("SELECT * FROM tasks WHERE id=?", (task_id,)), uid)
+
+
+def settle_due_task_claims(now=None):
+    ensure_schema()
+    now = int(now or time.time())
+    rows = q("SELECT c.*, t.reward_usd FROM task_claims c JOIN tasks t ON t.id=c.task_id "
+             "WHERE c.status='verifying' AND c.verify_at<=?", (now,))
+    credited = 0
+    for c in rows:
+        _, rowcount, _ = db.execute(
+            "UPDATE task_claims SET status='credited',credited_at=? "
+            "WHERE id=? AND status='verifying'", (now, c["id"]))
+        if not rowcount:
+            continue
+        db.execute("INSERT INTO referral_credits(referrer_id,order_id,amount_usd,created_at)"
+                   " VALUES(?,?,?,?)",
+                   (c["user_id"], f"TASK-{c['task_id']}", c["reward_usd"], now))
+        credited += 1
+    return credited
+
+
+def create_task(title, link, reward_usd, max_completions, description="",
+                source="admin", ad_id=None, created_by=None):
+    ensure_schema()
+    title = str(title or "").strip()[:120]
+    link = str(link or "").strip()[:300]
+    if not title:
+        raise ValueError("Task needs a title.")
+    if not link.startswith(("https://", "http://", "t.me/", "@")):
+        raise ValueError("Task link must be a full https:// link.")
+    reward = round(float(reward_usd or 0), 4)
+    if reward <= 0:
+        raise ValueError("Task reward must be above $0.")
+    _, _, last = db.execute(
+        "INSERT INTO tasks(title,description,link,reward_usd,max_completions,"
+        "active,source,ad_id,created_by,created_at) VALUES(?,?,?,?,?,1,?,?,?,?)",
+        (title, str(description or "")[:500], link, reward,
+         int(max_completions or 0), source, ad_id, created_by, int(time.time())))
+    return q1("SELECT * FROM tasks WHERE id=?", (last,))
 
 
 def _hash(s):
@@ -291,7 +518,8 @@ def token_public(t):
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
             "price_display": price_display(t), "min_amount": t["min_amount"],
             "max_amount": t["max_amount"],
-            "deposit_info": (t.get("deposit_info") or "").replace("<code>", "").replace("</code>", "")}
+            "deposit_info": (t.get("deposit_info") or "").replace("<code>", "").replace("</code>", ""),
+            "deposit_copy": deposit_copy(t.get("deposit_info"))}
 
 
 def active_escrow():
@@ -350,9 +578,12 @@ def advertise_state():
         is_open = False
     else:
         is_open = users >= ADVERTISE_MIN_USERS
-    cost = round(max(users, ADVERTISE_MIN_USERS) * ADVERTISE_PRICE_PER_USER, 2)
+    slots = max(users, ADVERTISE_MIN_USERS)
+    cost = round(slots * ADVERTISE_PRICE_PER_USER, 2)
     return {"open": is_open, "users": users, "min_users": ADVERTISE_MIN_USERS,
             "price_per_user_usd": ADVERTISE_PRICE_PER_USER, "cost_usd": cost,
+            "slots": slots, "reward_per_user_usd": ADVERTISE_TASK_REWARD,
+            "commission_per_user_usd": round(ADVERTISE_PRICE_PER_USER - ADVERTISE_TASK_REWARD, 2),
             "pay_address": ADVERTISE_BSC, "pay_network": "USDT BSC (BEP20) only",
             "override": override}
 
@@ -485,11 +716,15 @@ class handler(BaseHTTPRequestHandler):
             return self._json({"error": "unauthorised"}, 401)
         uid = user["id"]
         if path == "/api/me":
+            checked = daily_checkin(uid)
+            settle_due_task_claims()
             return self._json({
                 "id": uid, "username": user["username"], "first_name": user["first_name"],
                 "is_admin": uid in ADMIN_IDS, "is_tester": uid in tester_ids(),
                 "desk_open": desk_open(), "support_hours": SUPPORT_HOURS,
-                "balance_usd": wallet_balance(uid), "bot_username": BOT_USERNAME})
+                "balance_usd": wallet_balance(uid), "bot_username": BOT_USERNAME,
+                "checked_in_today": True, "new_checkin": checked,
+                "trust": trust_profile(uid)})
         if path == "/api/rates":
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
                                "tokens": [token_public(t) for t in live_tokens()]})
@@ -497,7 +732,11 @@ class handler(BaseHTTPRequestHandler):
             return self._json({"orders": q(
                 "SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC LIMIT 30",
                 (uid,))})
+        if path == "/api/tasks":
+            return self._json({"tasks": list_tasks(uid),
+                               "verify_seconds": TASK_VERIFY_SECONDS})
         if path == "/api/referrals":
+            settle_due_task_claims()
             n = q1("SELECT COUNT(*) c FROM users WHERE referrer_id=?", (uid,))["c"]
             earned = q1("SELECT COALESCE(SUM(amount_usd),0) s FROM referral_credits "
                         "WHERE referrer_id=?", (uid,))["s"]
@@ -508,6 +747,7 @@ class handler(BaseHTTPRequestHandler):
                                "bonus_usd": REF_BONUS_USD,
                                "bonus_exchange_usd": REF_BONUS_EXCHANGE_USD})
         if path == "/api/wallet":
+            settle_due_task_claims()
             return self._json({
                 "balance_usd": wallet_balance(uid), "min_withdraw_usd": 2, "fee_usd": 0.10,
                 "history": q("SELECT * FROM referral_credits WHERE referrer_id=? "
@@ -525,8 +765,8 @@ class handler(BaseHTTPRequestHandler):
             ensure_schema()
             st = advertise_state()
             st["my_ads"] = q("SELECT id,title,link,description,cost_usd,"
-                             "users_at_submit,status,created_at,posted_at "
-                             "FROM advertisements WHERE user_id=? "
+                             "users_at_submit,status,created_at,posted_at,task_id,"
+                             "max_completions FROM advertisements WHERE user_id=? "
                              "ORDER BY created_at DESC LIMIT 10", (uid,))
             return self._json(st)
         if path == "/api/terms":
@@ -562,9 +802,14 @@ class handler(BaseHTTPRequestHandler):
                 "buy_liquidity": q("SELECT * FROM buy_liquidity ORDER BY symbol"),
                 "advertise": advertise_state(),
                 "pending_ads": q("SELECT id,user_id,title,link,description,proof,"
-                                 "cost_usd,users_at_submit,status,created_at,"
-                                 "(banner_b64<>'') AS has_banner FROM advertisements "
+                                 "cost_usd,users_at_submit,status,created_at,max_completions,"
+                                 "(screenshot_b64<>'') AS has_screenshot FROM advertisements "
                                  "WHERE status='pending_review' ORDER BY created_at"),
+                "tasks": q("SELECT * FROM tasks ORDER BY id DESC LIMIT 30"),
+                "users_trust": [{"id": r["id"], "username": r["username"],
+                                 "banned": r["banned"], **trust_profile(r["id"])}
+                                for r in q("SELECT id,username,banned FROM users "
+                                           "ORDER BY joined_at DESC LIMIT 50")],
                 "queued_actions": q1("SELECT COUNT(*) c FROM admin_actions "
                                      "WHERE status='pending'")["c"]}
 
@@ -633,16 +878,25 @@ class handler(BaseHTTPRequestHandler):
                                    "payout_method": method, "payout_detail": detail})
             return self._json({"order_id": oid, "total_usd": qq["total_usd"],
                                "total_kes": qq["total_kes"], "display": qq["display"],
+                               "amount": amount, "symbol": t["symbol"],
                                "deposit_info": token_public(t)["deposit_info"],
+                               "deposit_copy": token_public(t)["deposit_copy"],
                                "expiry_minutes": ORDER_EXPIRY_MIN})
         if path == "/api/orders/proof":
+            ensure_schema()
             oid = str(data.get("order_id", ""))
             proof = str(data.get("proof", "")).strip()
-            if not proof:
-                raise ValueError("Enter tx hash / sender username as proof.")
+            image_b64 = str(data.get("image_b64", "") or "")
+            if not proof and not image_b64:
+                raise ValueError("Enter tx hash / sender username, or upload a screenshot.")
             order = q1("SELECT * FROM orders WHERE id=? AND user_id=?", (oid, uid))
             if not order or order["status"] not in ("awaiting_deposit", "pending_review"):
                 raise ValueError("No open order with that reference.")
+            if image_b64:
+                clean, mime = validate_image_b64(image_b64, "Proof screenshot")
+                db.execute("UPDATE orders SET proof_image_b64=?,proof_image_mime=? WHERE id=?",
+                           (clean, mime, oid))
+                proof = (proof + " [screenshot attached]").strip()
             new_proof = ((order.get("proof") or "") + "\n" + proof).strip()
             db.execute("UPDATE orders SET proof=?, status='pending_review' WHERE id=?",
                        (new_proof, oid))
@@ -655,6 +909,8 @@ class handler(BaseHTTPRequestHandler):
                 "AND status='awaiting_deposit'", (oid, uid))
             if not rowcount:
                 raise ValueError("Order cannot be cancelled now.")
+            queue("order_cancelled", {"order_id": oid, "user_id": uid,
+                                      "username": user["username"]})
             return self._json({"ok": True})
         if path == "/api/redpacket/claim":
             return self._json(claim_red_packet(uid, data.get("code", "")))
@@ -676,6 +932,10 @@ class handler(BaseHTTPRequestHandler):
                                       "username": user["username"], "amount_usd": amount,
                                       "method": method, "detail": detail})
             return self._json({"withdrawal_id": wid, "receive_usd": round(amount - 0.10, 2)})
+        if path == "/api/tasks/start":
+            return self._json({"ok": True,
+                               "task": start_task(uid, int(data.get("task_id") or 0)),
+                               "verify_seconds": TASK_VERIFY_SECONDS})
         if path.startswith("/api/escrow/"):
             ensure_schema()
             return self._escrow_post(path, data, user)
@@ -811,7 +1071,6 @@ class handler(BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def _advertise_post(self, data, user):
-        import base64 as _b64
         st = advertise_state()
         if not st["open"]:
             raise ValueError(f"Advertising opens at {ADVERTISE_MIN_USERS} users "
@@ -820,33 +1079,30 @@ class handler(BaseHTTPRequestHandler):
         link = str(data.get("link", "")).strip()[:300]
         desc = str(data.get("description", "")).strip()[:500]
         proof = str(data.get("proof", "")).strip()[:300]
-        banner = str(data.get("banner_b64", "") or "")
-        if not title or not desc:
-            raise ValueError("Add a title and a short description.")
+        if not desc:
+            raise ValueError("Add a short description of your task.")
+        if not title:
+            title = desc[:60]
         if not (link.startswith("https://") or link.startswith("http://")
                 or link.startswith("t.me/") or link.startswith("@")):
             raise ValueError("Link must be a full https:// link (group, X, Instagram, Facebook…).")
         if not proof:
             raise ValueError(f"Pay ${st['cost_usd']:,.2f} USDT BSC (BEP20) to "
-                             f"{ADVERTISE_BSC} and enter the tx hash as proof.")
-        if banner:
-            if "," in banner and banner.startswith("data:"):
-                banner = banner.split(",", 1)[1]
-            try:
-                raw = _b64.b64decode(banner, validate=True)
-            except Exception:
-                raise ValueError("Banner image could not be read — upload a JPG/PNG.")
-            if len(raw) > ADVERTISE_BANNER_MAX:
-                raise ValueError("Banner too big — max 500KB. The app compresses it; try a smaller image.")
-            if not (raw[:3] == b"\xff\xd8\xff" or raw[:8] == b"\x89PNG\r\n\x1a\n"):
-                raise ValueError("Banner must be a JPG or PNG image.")
+                             f"{ADVERTISE_BSC} and enter the tx hash.")
+        shot, mime = validate_image_b64(data.get("screenshot_b64", ""),
+                                        "Payment screenshot")
         _, _, last = db.execute(
             "INSERT INTO advertisements(user_id,title,link,description,banner_b64,"
-            "proof,cost_usd,users_at_submit,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (user["id"], title, link, desc, banner, proof, st["cost_usd"],
-             st["users"], "pending_review", int(time.time())))
+            "screenshot_b64,screenshot_mime,proof,cost_usd,users_at_submit,"
+            "max_completions,reward_per_user,status,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["id"], title, link, desc, "", shot, mime, proof, st["cost_usd"],
+             st["users"], st["slots"], ADVERTISE_TASK_REWARD,
+             "pending_review", int(time.time())))
         queue("advertise_submitted", {"ad_id": last})
         return self._json({"ok": True, "ad_id": last, "cost_usd": st["cost_usd"],
+                           "slots": st["slots"],
+                           "reward_per_user_usd": ADVERTISE_TASK_REWARD,
                            "status": "pending_review"})
 
     def _validated_quote(self, data):
@@ -893,6 +1149,27 @@ class handler(BaseHTTPRequestHandler):
                                   data.get("mode"), data.get("code"),
                                   data.get("expiry_hours"))
             return self._json({"ok": True, "packet": p})
+        if path == "/api/admin/tasks":
+            t = create_task(data.get("title"), data.get("link"),
+                            data.get("reward_usd"), data.get("max_completions"),
+                            description=data.get("description", ""),
+                            created_by=uid)
+            return self._json({"ok": True, "task": t})
+        if path == "/api/admin/tasks/toggle":
+            ensure_schema()
+            db.execute("UPDATE tasks SET active=? WHERE id=?",
+                       (1 if data.get("active") else 0, int(data.get("task_id") or 0)))
+            return self._json({"ok": True})
+        if path == "/api/admin/trust":
+            ensure_schema()
+            target = int(data.get("user_id") or 0)
+            if not target:
+                raise ValueError("Enter a user ID.")
+            record_activity(target, "admin_adjust",
+                            int(float(data.get("delta") or 0)), 0,
+                            f"{int(time.time())}-{uid}")
+            return self._json({"ok": True, "user_id": target,
+                               "trust": trust_profile(target)})
         if path == "/api/admin/buy-liquidity":
             sym = str(data.get("symbol", "")).upper()
             if not get_token(sym):
