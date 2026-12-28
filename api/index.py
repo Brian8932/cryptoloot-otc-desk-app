@@ -56,7 +56,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% paid by the buyer on top of the price; seller receives the full price. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
 12. 🎯 Tasks: tasks live on the Referrals page. Tap a task, complete it (e.g. follow/join the linked channel, group or account), then wait — verification takes about 5 minutes ("Updating… verifying") before the reward credits to your wallet balance. One claim per user per task; tasks are first come, first served and close when all spots are taken. Do not unfollow/leave immediately after claiming, use bots/multi-accounts, or fake completion — abuse means reward removal, trust-score loss and possible ban.
 13. 📣 Advertise (advertiser tasks): advertising opens once the desk reaches 250 users. Price is $0.04 per user ($10 at 250 users, $20 at 500), paid in USDT on BSC (BEP20) only to the address shown in the app. You submit your social/group link, a short description, payment screenshot and tx hash; every advert is reviewed before approval and may be rejected (scams, impersonation, illegal or misleading adverts are rejected; payment for a rejected advert is refunded to your sending wallet minus network fee). Approved adverts become a task on the Referrals page: each user who completes it earns $0.02 and the desk keeps $0.02 per user as commission (e.g. $10 buys 250 completions: $5 to users, $5 commission). Spots are first come, first served; a bot message tells users a new task is available. You are responsible for what you advertise.
-14. 🛡 Trust score & levels: every user starts at 500/1000 trust. Completed sells, escrows, tasks, referrals and daily check-ins raise your trust and XP/level; cancelled/rejected orders, lost disputes and abuse lower trust. Banned users drop to 0. Admin may adjust trust for abuse or mistakes. Trust/levels are reputation only — they are not money and cannot be withdrawn or transferred.
+14. 🛡 Trust score & levels: every user starts at 500/1000 trust. Completed sells, escrows, tasks and referrals raise your trust and XP/level; cancelled/rejected orders, lost disputes and abuse lower trust. Banned users drop to 0. Admin may adjust trust for abuse or mistakes. Trust/levels are reputation only — they are not money and cannot be withdrawn or transferred.
 15. By creating an order, claiming a red packet or task, opening/joining an escrow or submitting an advert you accept these terms.
 
 """
@@ -237,10 +237,6 @@ def record_activity(user_id, kind, trust_points=0, xp=0, ref=""):
     return bool(rowcount)
 
 
-def daily_checkin(user_id):
-    ensure_schema()
-    return record_activity(user_id, "checkin", 1, 5, _eat_date())
-
 
 def _count(sql, args):
     return q1(sql, args)["c"]
@@ -261,17 +257,7 @@ def trust_profile(user_id):
     refs = _count("SELECT COUNT(*) c FROM users WHERE referrer_id=?", (user_id,))
     packets = _count("SELECT COUNT(*) c FROM red_packet_claims WHERE user_id=?", (user_id,))
     act = q1("SELECT COALESCE(SUM(trust_points),0) t, COALESCE(SUM(xp),0) x "
-             "FROM user_activity WHERE user_id=?", (user_id,))
-    dates = {r["ref"] for r in q(
-        "SELECT ref FROM user_activity WHERE user_id=? AND kind='checkin'", (user_id,))}
-    import datetime as _dt
-    streak = 0
-    d = _dt.date.fromisoformat(_eat_date())
-    if _eat_date() not in dates:
-        d -= _dt.timedelta(days=1)
-    while d.isoformat() in dates:
-        streak += 1
-        d -= _dt.timedelta(days=1)
+             "FROM user_activity WHERE user_id=? AND kind<>'checkin'", (user_id,))
     trust = (500 + min(paid * 10, 200) + min(esc_done * 25, 150)
              + min(tasks_done * 2, 100) + min(refs * 5, 100) + min(packets, 20)
              + (act["t"] or 0) - min(cancelled * 5, 100) - min(rejected * 10, 100)
@@ -289,7 +275,7 @@ def trust_profile(user_id):
     progress = 100 if nxt is None else round((xp - floor) * 100 / (nxt - floor))
     return {"trust": trust, "trust_max": 1000, "level": level, "level_name": name,
             "xp": xp, "xp_floor": floor, "xp_next": nxt, "progress_pct": progress,
-            "checkin_streak": streak, "paid_orders": paid, "escrows_done": esc_done,
+            "paid_orders": paid, "escrows_done": esc_done,
             "tasks_done": tasks_done, "referrals": refs}
 
 
@@ -340,7 +326,9 @@ def list_tasks(uid):
     ensure_schema()
     settle_due_task_claims()
     return [task_public(t, uid) for t in q(
-        "SELECT * FROM tasks WHERE active=1 ORDER BY id")]
+        """SELECT * FROM tasks WHERE active=1 AND NOT EXISTS
+           (SELECT 1 FROM task_claims c WHERE c.task_id=tasks.id
+            AND c.user_id=? AND c.status='credited') ORDER BY id""", (uid,))]
 
 
 def start_task(uid, task_id):
@@ -716,14 +704,12 @@ class handler(BaseHTTPRequestHandler):
             return self._json({"error": "unauthorised"}, 401)
         uid = user["id"]
         if path == "/api/me":
-            checked = daily_checkin(uid)
             settle_due_task_claims()
             return self._json({
                 "id": uid, "username": user["username"], "first_name": user["first_name"],
                 "is_admin": uid in ADMIN_IDS, "is_tester": uid in tester_ids(),
                 "desk_open": desk_open(), "support_hours": SUPPORT_HOURS,
                 "balance_usd": wallet_balance(uid), "bot_username": BOT_USERNAME,
-                "checked_in_today": True, "new_checkin": checked,
                 "trust": trust_profile(uid)})
         if path == "/api/rates":
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
