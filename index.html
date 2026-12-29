@@ -189,9 +189,10 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
     <div class="card">
       <div class="muted">Balance (referrals + red packets + tasks)</div>
       <div class="big" id="balance">$0.00</div>
-      <p class="small">Withdraw from $2 · fee $0.10 · BSC USDT or M-Pesa</p>
+      <p class="small">Withdraw from $2 · fee 5% (you receive 95%) · BSC USDT or M-Pesa</p>
       <div style="margin-top:14px">
-        <label>Amount (USD)</label><input id="wdAmount" type="number" inputmode="decimal" placeholder="2">
+        <label>Amount (USD)</label><input id="wdAmount" type="number" inputmode="decimal" placeholder="2" oninput="wdPreview()">
+        <p class="small" id="wdPreview"></p>
         <label>Payout</label>
         <select id="wdMethod"><option value="bsc">💲 BSC USDT address</option>
         <option value="mpesa">📱 M-Pesa</option></select>
@@ -585,6 +586,12 @@ async function loadWallet(){
   const wds = d.withdrawals.map(w => `<div class="rate"><span>🏧 ${esc(w.id)}</span>
     <span>$${Number(w.amount_usd).toFixed(2)} · ${esc(w.status)}</span></div>`).join('');
   $('history').innerHTML = (hist + wds) || '<span class="muted">No history yet.</span>';
+}
+function wdPreview(){
+  const a = parseFloat($('wdAmount').value);
+  $('wdPreview').textContent = (a > 0)
+    ? `Fee 5% = $${(a*0.05).toFixed(2)} · You receive $${(a*0.95).toFixed(2)}`
+    : '';
 }
 async function withdraw(){
   try{ const r = await api('/api/withdraw', {amount:parseFloat($('wdAmount').value),
