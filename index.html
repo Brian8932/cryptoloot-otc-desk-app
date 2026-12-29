@@ -28,8 +28,15 @@ label{font-size:13px;color:var(--muted);display:block;margin-bottom:5px}
 .pill{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700}
 .open{background:#173a26;color:#5eeaa0}.closed{background:#3a1d1d;color:#ff8a7a}
 .big{font-size:30px;font-weight:800}
-.rate{display:flex;justify-content:space-between;padding:10px 2px;border-bottom:1px solid var(--line);font-size:14px}
+.rate{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--line);font-size:14px}
 .rate:last-child{border-bottom:0}
+.rate .price{text-align:right}
+.coin{width:28px;height:28px;flex:0 0 28px;border-radius:50%;display:inline-flex;align-items:center;
+justify-content:center;font-size:11px;font-weight:800;letter-spacing:.2px;overflow:hidden}
+.coin img{width:28px;height:28px;border-radius:50%;display:block}
+.rate-left{display:flex;align-items:center;gap:10px;min-width:0}
+.sell-asset-head{display:flex;align-items:center;gap:10px;margin-bottom:5px}
+.sell-asset-head label{margin:0}
 .tab{display:none}.tab.active{display:block}
 nav{position:fixed;left:0;right:0;bottom:0;background:#141417;border-top:1px solid var(--line);
 display:flex;max-width:520px;margin:0 auto;padding:6px 4px calc(6px + env(safe-area-inset-bottom));z-index:10}
@@ -117,7 +124,9 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
   <section class="tab" id="tab-sell">
     <h2>💰 Sell to Desk</h2>
     <div class="card" id="sellForm">
-      <label>Asset</label><select id="sellSymbol"></select>
+      <div class="sell-asset-head"><span id="sellIcon"></span><label>Asset</label>
+      <span class="muted" id="sellIconName"></span></div>
+      <select id="sellSymbol" onchange="updateSellIcon()"></select>
       <label>Amount</label><input id="sellAmount" type="number" inputmode="decimal" placeholder="e.g. 500">
       <button class="btn2" onclick="getQuote()">Get quote</button>
       <div id="quoteBox" style="margin-top:12px"></div>
@@ -220,6 +229,53 @@ let token = localStorage.getItem('clotd_token') || '';
 let me = null, rates = [];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* Token / exchange logos: real CDN icon where a stable one exists
+   (USDT, USDC via jsdelivr cryptocurrency-icons), branded letter badge
+   otherwise. Any image error swaps to the badge — never a broken image. */
+const COIN_CDN = 'https://cdn.jsdelivr.net/npm/cryptocurrency-icons@0.18.1/svg/color/';
+const COIN_ICONS = {
+  'SDA':        {label:'S',  bg:'#0e7c66', fg:'#fff'},
+  'RUBI':       {label:'R',  bg:'#d81b60', fg:'#fff'},
+  'VERY':       {label:'V',  bg:'#ff7a00', fg:'#fff'},
+  'ITLG':       {label:'IT', bg:'#1565c0', fg:'#fff'},
+  'SLC':        {label:'SL', bg:'#6a1b9a', fg:'#fff'},
+  'SLC-USDC':   {img:'usdc', label:'$', bg:'#2775ca', fg:'#fff'},
+  'MEC':        {label:'ME', bg:'#2e7d32', fg:'#fff'},
+  'ATOK':       {label:'A',  bg:'#212121', fg:'#ffb300'},
+  'AIRTM-USDC': {label:'Ai', bg:'#1e88e5', fg:'#fff'},   /* Airtm blue */
+  'PI':         {label:'π',  bg:'#5e35b1', fg:'#ffd54f'},
+  'WLD':        {label:'W',  bg:'#000',    fg:'#fff'},
+  'USDT':       {img:'usdt', label:'₮', bg:'#26a17b', fg:'#fff'},
+  'USDT-BINANCE':{label:'◆', bg:'#f0b90b', fg:'#000'},   /* Binance yellow/black */
+  'USDT-OKX':   {label:'OK', bg:'#000',    fg:'#fff'},   /* OKX black/white */
+  'USDT-BYBIT': {label:'By', bg:'#f7a600', fg:'#000'},   /* Bybit yellow */
+  'USDT-GATE':  {label:'G',  bg:'#2354e6', fg:'#fff'},   /* Gate.io blue */
+  'USDT-MEXC':  {label:'M',  bg:'#00b897', fg:'#fff'},   /* MEXC green */
+};
+function coinBadge(icon){
+  return `<span class="coin" style="background:${icon.bg};color:${icon.fg}">${esc(icon.label)}</span>`;
+}
+function coinIcon(symbol){
+  const icon = COIN_ICONS[String(symbol || '').toUpperCase()] ||
+    {label:String(symbol || '?').slice(0,2).toUpperCase(), bg:'#3a3a42', fg:'#fff'};
+  if (!icon.img) return coinBadge(icon);
+  return `<span class="coin" style="background:${icon.bg}">` +
+    `<img src="${COIN_CDN}${icon.img}.svg" alt="" loading="lazy" ` +
+    `data-label="${esc(icon.label)}" data-bg="${icon.bg}" data-fg="${icon.fg}" ` +
+    `onerror="coinFallback(this)"></span>`;
+}
+function coinFallback(img){
+  const badge = document.createElement('span');
+  badge.className = 'coin';
+  badge.style.background = img.dataset.bg; badge.style.color = img.dataset.fg;
+  badge.textContent = img.dataset.label;
+  img.replaceWith(badge);
+}
+function updateSellIcon(){
+  const t = rates.find(r => r.symbol === $('sellSymbol').value);
+  $('sellIcon').innerHTML = t ? coinIcon(t.symbol) : '';
+  $('sellIconName').textContent = t ? t.name : '';
+}
 function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block';
   clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none', 4500); }
 function openLink(url){ if (tg && tg.openTelegramLink && /t\.me\//.test(url)) tg.openTelegramLink(url); else window.open(url,'_blank'); }
@@ -301,11 +357,12 @@ async function start(){
 async function loadRates(){
   const d = await api('/api/rates'); rates = d.tokens;
   $('rates').innerHTML = rates.map(t =>
-    `<div class="rate"><span><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span>
-     <span>${t.category==='soon' ? '🔜 coming soon' : esc(t.price_display)}</span></div>`).join('');
+    `<div class="rate"><span class="rate-left">${coinIcon(t.symbol)}<span><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span></span>
+     <span class="price">${t.category==='soon' ? '🔜 coming soon' : esc(t.price_display)}</span></div>`).join('');
   $('ratesNote').textContent = `Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
   $('sellSymbol').innerHTML = rates.filter(t=>t.category!=='soon')
     .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_display)}</option>`).join('');
+  updateSellIcon();
 }
 function showSell(){ go('sell'); }
 async function getQuote(){
