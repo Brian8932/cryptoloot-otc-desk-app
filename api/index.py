@@ -52,7 +52,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 7. Send only assets you own. The desk may decline, limit or cancel any order, and may ask for extra verification.
 8. 🛡 Scam warning: never share PIN, OTP, password or seed phrase — the desk will never ask. Admins never DM first asking for money. Only use the official bot/app; fake bots and "support" accounts are scams. Example: if Mike or Joy messages you claiming to be desk support asking for a seed phrase, it is a scam — block them.
 9. Payment time: 1 minute to 6 hours after your deposit is verified, during desk hours.
-10. Referrals, red packets & wallet: bonus $0.005 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code. Referral, red packet and task rewards land in your wallet balance. Withdrawals: minimum $2, fee $0.10, BSC USDT or M-Pesa.
+10. Referrals, red packets & wallet: bonus $0.005 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code. Referral, red packet and task rewards land in your wallet balance. Withdrawals: minimum $2, fee 5% of the amount (you receive 95%), BSC USDT or M-Pesa.
 11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% is deducted from the agreed price: the buyer funds the full agreed price, Admin keeps 5% and the seller receives 95% on release (e.g. price $10 → buyer funds $10, fee $0.50, seller receives $9.50). Both sides see the price, fee and seller-receives amount before agreeing/funding, so agree between yourselves who bears the fee. If the escrow is refunded to the buyer (dispute/cancel), the buyer gets the full funded price back — no fee is kept. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
 12. 🎯 Tasks: tasks live on the Referrals page. Tap a task, complete it (e.g. follow/join the linked channel, group or account), then wait — verification takes about 5 minutes ("Updating… verifying") before the reward credits to your wallet balance. One claim per user per task; tasks are first come, first served and close when all spots are taken. Do not unfollow/leave immediately after claiming, use bots/multi-accounts, or fake completion — abuse means reward removal, trust-score loss and possible ban.
 13. 📣 Advertise (advertiser tasks): advertising opens once the desk reaches 250 users. Price is $0.04 per user ($10 at 250 users, $20 at 500), paid in USDT on BSC (BEP20) only to the address shown in the app. You submit your social/group link, a short description, payment screenshot and tx hash; every advert is reviewed before approval and may be rejected (scams, impersonation, illegal or misleading adverts are rejected; payment for a rejected advert is refunded to your sending wallet minus network fee). Approved adverts become a task on the Referrals page: each user who completes it earns $0.02 and the desk keeps $0.02 per user as commission (e.g. $10 buys 250 completions: $5 to users, $5 commission). Spots are first come, first served; a bot message tells users a new task is available. You are responsible for what you advertise.
@@ -747,7 +747,7 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/wallet":
             settle_due_task_claims()
             return self._json({
-                "balance_usd": wallet_balance(uid), "min_withdraw_usd": 2, "fee_usd": 0.10,
+                "balance_usd": wallet_balance(uid), "min_withdraw_usd": 2, "fee_pct": 5,
                 "history": q("SELECT * FROM referral_credits WHERE referrer_id=? "
                              "ORDER BY created_at DESC LIMIT 30", (uid,)),
                 "withdrawals": q("SELECT * FROM withdrawals WHERE user_id=? "
@@ -926,13 +926,16 @@ class handler(BaseHTTPRequestHandler):
             if method not in ("bsc", "mpesa") or not detail:
                 raise ValueError("Choose BSC USDT or M-Pesa and enter the detail.")
             wid = "WD-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+            fee = round(amount * 0.05, 4)
             db.execute("INSERT INTO withdrawals(id,user_id,amount_usd,fee_usd,method,detail,"
                        "status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                       (wid, uid, amount, 0.10, method, detail, "pending", int(time.time())))
+                       (wid, uid, amount, fee, method, detail, "pending", int(time.time())))
             queue("withdraw_notify", {"withdrawal_id": wid, "user_id": uid,
                                       "username": user["username"], "amount_usd": amount,
+                                      "fee_usd": fee,
                                       "method": method, "detail": detail})
-            return self._json({"withdrawal_id": wid, "receive_usd": round(amount - 0.10, 2)})
+            return self._json({"withdrawal_id": wid, "fee_usd": fee,
+                               "receive_usd": round(amount - fee, 2)})
         if path == "/api/tasks/start":
             return self._json({"ok": True,
                                "task": start_task(uid, int(data.get("task_id") or 0)),
