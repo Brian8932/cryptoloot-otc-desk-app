@@ -53,7 +53,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 8. 🛡 Scam warning: never share PIN, OTP, password or seed phrase — the desk will never ask. Admins never DM first asking for money. Only use the official bot/app; fake bots and "support" accounts are scams. Example: if Mike or Joy messages you claiming to be desk support asking for a seed phrase, it is a scam — block them.
 9. Payment time: 1 minute to 6 hours after your deposit is verified, during desk hours.
 10. Referrals, red packets & wallet: bonus $0.005 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code. Referral, red packet and task rewards land in your wallet balance. Withdrawals: minimum $2, fee $0.10, BSC USDT or M-Pesa.
-11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% paid by the buyer on top of the price; seller receives the full price. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
+11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% is deducted from the agreed price: the buyer funds the full agreed price, Admin keeps 5% and the seller receives 95% on release (e.g. price $10 → buyer funds $10, fee $0.50, seller receives $9.50). Both sides see the price, fee and seller-receives amount before agreeing/funding, so agree between yourselves who bears the fee. If the escrow is refunded to the buyer (dispute/cancel), the buyer gets the full funded price back — no fee is kept. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
 12. 🎯 Tasks: tasks live on the Referrals page. Tap a task, complete it (e.g. follow/join the linked channel, group or account), then wait — verification takes about 5 minutes ("Updating… verifying") before the reward credits to your wallet balance. One claim per user per task; tasks are first come, first served and close when all spots are taken. Do not unfollow/leave immediately after claiming, use bots/multi-accounts, or fake completion — abuse means reward removal, trust-score loss and possible ban.
 13. 📣 Advertise (advertiser tasks): advertising opens once the desk reaches 250 users. Price is $0.04 per user ($10 at 250 users, $20 at 500), paid in USDT on BSC (BEP20) only to the address shown in the app. You submit your social/group link, a short description, payment screenshot and tx hash; every advert is reviewed before approval and may be rejected (scams, impersonation, illegal or misleading adverts are rejected; payment for a rejected advert is refunded to your sending wallet minus network fee). Approved adverts become a task on the Referrals page: each user who completes it earns $0.02 and the desk keeps $0.02 per user as commission (e.g. $10 buys 250 completions: $5 to users, $5 commission). Spots are first come, first served; a bot message tells users a new task is available. You are responsible for what you advertise.
 14. 🛡 Trust score & levels: every user starts at 500/1000 trust. Completed sells, escrows, tasks and referrals raise your trust and XP/level; cancelled/rejected orders, lost disputes and abuse lower trust. Banned users drop to 0. Admin may adjust trust for abuse or mistakes. Trust/levels are reputation only — they are not money and cannot be withdrawn or transferred.
@@ -536,6 +536,13 @@ def expire_escrow_lazy(e):
     return e
 
 
+def esc_amounts(amount):
+    """Fee deducted from price: buyer funds full price, seller receives 95%."""
+    amount = round(float(amount), 2)
+    fee = round(amount * ESCROW_FEE_PCT / 100, 2)
+    return fee, round(amount - fee, 2)
+
+
 def escrow_public(e, uid):
     if not e:
         return None
@@ -543,12 +550,17 @@ def escrow_public(e, uid):
     e["you_are"] = ("buyer" if uid == e.get("buyer_id") else
                     "seller" if uid == e.get("seller_id") else
                     "opener" if uid == e.get("opener_id") else None)
+    e["fee_pct"] = ESCROW_FEE_PCT
+    e["funding_usd"] = round(float(e["amount_usd"]), 2)
+    e["total_usd"] = e["funding_usd"]
+    e["seller_receives_usd"] = round(float(e["amount_usd"]) - float(e["fee_usd"]), 2)
+    e["refund_usd"] = e["funding_usd"]
     if e["status"] in ("awaiting_payment", "proof_submitted"):
         if e["method"] == "bsc":
-            e["hold_instruction"] = (f"Send exactly ${e['total_usd']:,.2f} USDT "
+            e["hold_instruction"] = (f"Send exactly ${e['amount_usd']:,.2f} USDT "
                                      f"(BSC / BEP20) to {ESCROW_BSC}")
         else:
-            e["hold_instruction"] = (f"Send exactly KSh {e['total_usd'] * USD_KES:,.0f} "
+            e["hold_instruction"] = (f"Send exactly KSh {e['amount_usd'] * USD_KES:,.0f} "
                                      f"via M-Pesa to {ESCROW_MPESA}")
     return e
 
@@ -784,7 +796,7 @@ class handler(BaseHTTPRequestHandler):
                            "users": q1("SELECT COUNT(*) c FROM users")["c"]},
                 "tokens": [token_public(t) for t in live_tokens()],
                 "red_packets": packets,
-                "escrow": active_escrow(),
+                "escrow": escrow_public(active_escrow(), next(iter(ADMIN_IDS), 0)),
                 "buy_liquidity": q("SELECT * FROM buy_liquidity ORDER BY symbol"),
                 "advertise": advertise_state(),
                 "pending_ads": q("SELECT id,user_id,title,link,description,proof,"
@@ -963,8 +975,8 @@ class handler(BaseHTTPRequestHandler):
                 raise ValueError("Hold method must be USDT BSC or M-Pesa.")
             if amount < 1:
                 raise ValueError("Escrow minimum is $1 — below that it is rejected.")
-            fee = round(amount * ESCROW_FEE_PCT / 100, 2)
-            total = round(amount + fee, 2)
+            fee, _seller_gets = esc_amounts(amount)
+            total = amount  # buyer funds full agreed price; fee deducted from it
             eid = "ESC-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
             for _ in range(20):
                 code = "CLTD" + "".join(random.choices(string.digits, k=2))
@@ -983,6 +995,20 @@ class handler(BaseHTTPRequestHandler):
             e = q1("SELECT * FROM escrows WHERE id=?", (eid,))
             return self._json({"ok": True, "escrow": escrow_public(e, uid),
                                "join_code": code})
+        if path == "/api/escrow/lookup":
+            code = str(data.get("code", "")).strip().upper()
+            e = expire_escrow_lazy(active_escrow())
+            if not e or (e.get("join_code") or "") != code:
+                raise ValueError("Invalid or expired escrow code.")
+            if e["status"] != "awaiting_counterparty":
+                raise ValueError("This escrow already has both sides.")
+            if uid == e["opener_id"]:
+                raise ValueError("You created this escrow — give the code to the other person.")
+            d = escrow_public(e, uid)
+            for k in ("proof", "seller_payout_detail", "buyer_payout_detail"):
+                d.pop(k, None)
+            d["you_are"] = "seller" if e["opener_role"] == "buyer" else "buyer"
+            return self._json({"ok": True, "escrow": d})
         if path == "/api/escrow/join":
             code = str(data.get("code", "")).strip().upper()
             e = expire_escrow_lazy(active_escrow())
