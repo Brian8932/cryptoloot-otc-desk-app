@@ -21,7 +21,9 @@ from http.server import BaseHTTPRequestHandler
 
 BOT_USERNAME = os.environ.get("CLOTD_BOT_USERNAME", "CryptoLootOTCDeskBot")
 ADMIN_IDS = {int(x) for x in os.environ.get("CLOTD_ADMIN_IDS", "6077082636").split(",") if x.strip()}
-USD_KES = float(os.environ.get("CLOTD_USD_KES", "129"))
+USD_KES = float(os.environ.get("CLOTD_USD_KES", "130.5"))
+SLC_KES_PER_USD = 105.0  # desk pays KSh105 per $1 worth of SLC (live MEXC price)
+SLC_FALLBACK_USD = 0.000394  # last known SLC/USDT if MEXC unreachable
 SUPPORT_HOURS = os.environ.get("CLOTD_SUPPORT_HOURS", "08:00–23:00 EAT")
 ESCROW_FEE_PCT = float(os.environ.get("CLOTD_ESCROW_FEE_PCT", "5"))
 ORDER_EXPIRY_MIN = int(os.environ.get("CLOTD_ORDER_EXPIRY_MIN", "30"))
@@ -44,7 +46,7 @@ IMAGE_MAX_BYTES = 500 * 1024
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Buy-only desk. You sell assets to the desk. The desk does not sell to users and holds no user balances.
-2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Market-priced assets (PI, WLD) and ATOK especially. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
+2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Market-priced assets (PI, WLD, SLC) and ATOK especially. Conversion: $1 = KSh __USD_KES__. SLC is priced from the live SLC/USDT market price and the desk pays KSh 105 per $1 worth of SLC (e.g. SLC worth $2 pays KSh 210). Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
 5. Payout goes only to the M-Pesa number / Binance UID / USDT wallet you submitted. Wrong details you submitted are your responsibility.
@@ -61,6 +63,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 """
 
+TERMS = TERMS.replace("__USD_KES__", f"{USD_KES:g}")
 
 # ---------------- Turso client ----------------
 def _arg(v):
@@ -433,7 +436,35 @@ def fmt_price(p):
     return f"${p:.6f}".rstrip("0").rstrip(".")
 
 
+def slc_market_price_usd():
+    """Live SLC/USDT from MEXC public API, cached 60s, fallback last known."""
+    now = time.time()
+    hit = _price_cache.get("SLCUSDT")
+    if hit and now - hit[0] < 60:
+        return hit[1]
+    try:
+        req = urllib.request.Request(
+            "https://api.mexc.com/api/v3/ticker/price?symbol=SLCUSDT",
+            headers={"User-Agent": "CLOTD/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            price = float(json.loads(r.read())["price"])
+        if price > 0:
+            _price_cache["SLCUSDT"] = (now, price)
+            return price
+    except Exception as e:
+        print("SLC market price error", e)
+    return hit[1] if hit else SLC_FALLBACK_USD
+
+
+def slc_display(market_usd=None):
+    m = market_usd if market_usd is not None else slc_market_price_usd()
+    return (f"SLC market ≈ {fmt_price(m)} · we pay KSh {SLC_KES_PER_USD:g} "
+            f"per $1 worth (≈KSh {m * SLC_KES_PER_USD:.4f}/SLC)")
+
+
 def token_price(tok):
+    if tok.get("symbol") == "SLC":
+        return slc_market_price_usd() * SLC_KES_PER_USD / USD_KES
     pricing = tok.get("pricing") or "usd"
     if pricing == "market" and tok.get("market_id"):
         m = market_price_usd(tok["market_id"])
@@ -461,14 +492,19 @@ def quote(tok, amount):
         total_kes = amount * rate
         return {"price_usd": rate / USD_KES, "total_usd": total_kes / USD_KES,
                 "total_kes": total_kes, "display": f"KSh {rate:g} per $1"}
+    if tok.get("symbol") == "SLC":
+        m = slc_market_price_usd()
+        total_kes = amount * m * SLC_KES_PER_USD
+        return {"price_usd": m * SLC_KES_PER_USD / USD_KES,
+                "total_usd": total_kes / USD_KES, "total_kes": total_kes,
+                "display": slc_display(m)}
     if pricing == "kes":
         if not tok.get("price_kes"):
             return None
         total_kes = amount * tok["price_kes"]
         return {"price_usd": tok["price_kes"] / USD_KES,
                 "total_usd": total_kes / USD_KES, "total_kes": total_kes,
-                "display": ("1,100 SLC = KSh 105" if tok["symbol"] == "SLC"
-                            else f"KSh {tok['price_kes']:g} each")}
+                "display": f"KSh {tok['price_kes']:g} each"}
     p = token_price(tok)
     if p is None:
         return None
@@ -486,11 +522,14 @@ def price_display(tok):
             tiers = []
         return " / ".join(f"KSh {rate:g}" + (f" (under ${limit:g})" if limit else "")
                           for limit, rate in tiers) + " per $1"
+    if tok.get("symbol") == "SLC":
+        return slc_display()
     if pricing == "kes":
-        if tok["symbol"] == "SLC":
-            return "1,100 SLC = KSh 105"
         return f"KSh {tok['price_kes']:g} each" if tok.get("price_kes") else "rate updating"
     p = token_price(tok)
+    if p and tok.get("pricing") == "market":
+        disc = (tok.get("discount_pct") or 0) / 100.0
+        return f"market \u2248 {fmt_price(p / (1 - disc))} \u00b7 we pay {fmt_price(p)} each"
     return fmt_price(p) + " each" if p else "rate updating"
 
 
