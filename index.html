@@ -379,7 +379,7 @@ async function loadEscrow(){
   const d = await api('/api/escrow').catch(e=>({error:e.message}));
   if (d.error) return $('escrowBody').textContent = d.error;
   let html = `<p>Trade safely with another user — Admin holds the money until both sides complete.</p>
-    <p class="muted" style="margin:10px 0">• Fee <b>${d.fee_pct}%</b> (buyer pays price + fee, seller receives full price)<br>
+    <p class="muted" style="margin:10px 0">• Fee <b>${d.fee_pct}% deducted from the agreed price</b> — buyer funds the full price, seller receives 95% on release. Agree between yourselves who bears the fee<br>
     • Minimum <b>$${d.min_usd}</b> · Hold: USDT BSC (BEP20) or M-Pesa<br>
     • Only <b>one escrow at a time</b><br>
     • Admin has 10 minutes to accept; buyer then has 10 minutes to send<br>
@@ -387,8 +387,8 @@ async function loadEscrow(){
   const e = d.mine;
   if (e){
     html += `<div class="mono">🤝 Escrow ${esc(e.id)}${e.join_code ? ' · code <b>'+esc(e.join_code)+'</b>' : ''}<br>
-      ${esc(e.item)} · $${Number(e.amount_usd).toFixed(2)} + fee $${Number(e.fee_usd).toFixed(2)}
-      = buyer pays <b>$${Number(e.total_usd).toFixed(2)}</b><br>
+      ${esc(e.item)}<br>Agreed price <b>$${Number(e.amount_usd).toFixed(2)}</b> · fee ${Number(e.fee_pct||5)}% deducted $${Number(e.fee_usd).toFixed(2)}<br>
+      Seller receives <b>$${Number(e.seller_receives_usd ?? (e.amount_usd-e.fee_usd)).toFixed(2)}</b> · buyer funds <b>$${Number(e.funding_usd ?? e.amount_usd).toFixed(2)}</b><br>
       You are the <b>${esc(e.you_are)}</b> · Status: <b>${esc(e.status)}</b></div>`;
     if (e.status==='awaiting_counterparty')
       html += `<p style="margin:10px 0">📩 Give the other person this join code: <b style="font-size:20px">${esc(e.join_code)}</b><br>
@@ -411,7 +411,7 @@ async function loadEscrow(){
         <div class="row"><button class="btn-green" onclick="escAction('complete')">✅ Mark complete</button>
         <button class="btn-red" onclick="escAction('dispute')">⚠️ Dispute</button></div>`;
     if (e.status==='completed')
-      html += `<p style="margin:10px 0">✅ Both sides complete. Admin will release to the seller shortly.</p>`;
+      html += `<p style="margin:10px 0">✅ Both sides complete. Admin will release <b>$${Number(e.seller_receives_usd ?? (e.amount_usd-e.fee_usd)).toFixed(2)}</b> to the seller shortly.</p>`;
     if (e.status==='disputed')
       html += `<p style="margin:10px 0">⚠️ In dispute — money stays with Admin until he decides. Send evidence via Support.</p>`;
     if (['awaiting_counterparty','awaiting_admin'].includes(e.status))
@@ -426,8 +426,9 @@ async function loadEscrow(){
       <select id="escRole"><option value="buyer">🛒 Buyer</option><option value="seller">🏷 Seller</option></select>
       <label>Item / account / USDT / gift card</label>
       <input id="escItem" placeholder="e.g. $50 GameStop gift card">
-      <label>Price (USD, min $1)</label>
-      <input id="escAmount" type="number" inputmode="decimal" placeholder="10">
+      <label>Agreed price (USD, min $1)</label>
+      <input id="escAmount" type="number" inputmode="decimal" placeholder="10" oninput="escPreview(${d.fee_pct})">
+      <p class="muted" id="escPreview" style="margin:6px 0">Buyer funds the full price; ${d.fee_pct}% fee is deducted and the seller receives 95%.</p>
       <label>Hold method</label>
       <select id="escMethod"><option value="bsc">💲 USDT BSC (BEP20)</option>
       <option value="mpesa">📱 M-Pesa</option></select>
@@ -435,7 +436,8 @@ async function loadEscrow(){
       <h3 style="margin-top:18px">Join with a code</h3>
       <p class="muted" style="margin-bottom:8px">Example: Mike creates an escrow and gives Joy the code — Joy enters it here.</p>
       <div class="row"><input id="escJoinCode" placeholder="CLTD01" style="text-transform:uppercase;margin:0">
-      <button class="btn" style="flex:0 0 110px" onclick="escJoin()">Join</button></div>`;
+      <button class="btn" style="flex:0 0 110px" onclick="escLookup()">Check</button></div>
+      <div id="escJoinPreview"></div>`;
   }
   $('escrowBody').innerHTML = html;
 }
@@ -444,6 +446,23 @@ async function escCreate(){
       item:$('escItem').value, amount:parseFloat($('escAmount').value),
       method:$('escMethod').value});
     toast('🤝 Escrow created! Give the other person code: '+r.join_code); loadEscrow();
+  }catch(e){ toast('❌ '+e.message); }
+}
+function escPreview(feePct){
+  const amt = parseFloat($('escAmount').value);
+  const el = $('escPreview'); if (!el) return;
+  if (!(amt >= 1)) { el.textContent = `Buyer funds the full price; ${feePct}% fee is deducted and the seller receives 95%.`; return; }
+  const fee = Math.round(amt * feePct) / 100;
+  el.innerHTML = `Agreed price <b>$${amt.toFixed(2)}</b> · fee ${feePct}% deducted <b>$${fee.toFixed(2)}</b> · seller receives <b>$${(amt-fee).toFixed(2)}</b> · buyer funds <b>$${amt.toFixed(2)}</b>`;
+}
+async function escLookup(){
+  try{ const r = await api('/api/escrow/lookup', {code:$('escJoinCode').value});
+    const e = r.escrow;
+    $('escJoinPreview').innerHTML = `<div class="mono" style="margin-top:10px">${esc(e.item)}<br>
+      Agreed price <b>$${Number(e.amount_usd).toFixed(2)}</b> · fee ${Number(e.fee_pct||5)}% deducted $${Number(e.fee_usd).toFixed(2)}<br>
+      Seller receives <b>$${Number(e.seller_receives_usd).toFixed(2)}</b> · buyer funds <b>$${Number(e.funding_usd).toFixed(2)}</b><br>
+      You will be the <b>${esc(e.you_are)}</b></div>
+      <button class="btn" style="margin-top:8px" onclick="escJoin()">✅ Agree & join escrow</button>`;
   }catch(e){ toast('❌ '+e.message); }
 }
 async function escJoin(){
@@ -613,7 +632,9 @@ async function loadAdmin(){
     <button class="btn2" onclick="adminLiquidity()">Save cap for selected asset</button>
     <h3 style="margin-top:14px">🤝 Escrow control</h3>
     ${d.escrow ? `<p class="muted">${esc(d.escrow.id)} · ${esc(d.escrow.item)} ·
-      $${Number(d.escrow.amount_usd).toFixed(2)} · ${esc(d.escrow.status)}</p>
+      price $${Number(d.escrow.amount_usd).toFixed(2)} · fee $${Number(d.escrow.fee_usd).toFixed(2)} ·
+      seller receives $${Number(d.escrow.seller_receives_usd ?? (d.escrow.amount_usd-d.escrow.fee_usd)).toFixed(2)} ·
+      refund buyer $${Number(d.escrow.refund_usd ?? d.escrow.amount_usd).toFixed(2)} · ${esc(d.escrow.status)}</p>
       <div class="row" style="flex-wrap:wrap">
       ${['accept','reject','funded','release','refund'].map(a=>
         `<button class="btn2" onclick="adminEscrow('${esc(d.escrow.id)}','${a}')">${a}</button>`).join('')}</div>`
