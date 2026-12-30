@@ -117,6 +117,9 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
       <div style="flex:1;min-width:0"><div class="name" id="username">@…</div>
       <span class="pill closed" id="deskPill">…</span></div>
       <div class="support-corner">🕗 Support<br><b id="supportHours">08:00–23:00 EAT</b></div>
+      <button id="adminTopBtn" class="hidden" onclick="go('admin')" title="Admin Dashboard"
+        style="width:auto;flex:0 0 auto;padding:9px 12px;border-radius:99px;background:var(--card2);
+        border:1px solid var(--orange);color:var(--orange2);font-size:14px">👑 Admin</button>
     </div>
     <div class="marquee" aria-label="Welcome to CryptoLoot OTC Desk">
       <div class="marquee-track"><span>👋 Welcome to <b>CryptoLoot OTC Desk</b> — sell your crypto &amp; get paid in 1 min – 6 hrs 💰 &nbsp;·&nbsp; 🤝 Trade safely with Escrow &nbsp;·&nbsp; 🎁 Earn extra from tasks, referrals &amp; red packets &nbsp;·&nbsp; 📊 Check today's rates below &nbsp;·&nbsp; </span><span>👋 Welcome to <b>CryptoLoot OTC Desk</b> — sell your crypto &amp; get paid in 1 min – 6 hrs 💰 &nbsp;·&nbsp; 🤝 Trade safely with Escrow &nbsp;·&nbsp; 🎁 Earn extra from tasks, referrals &amp; red packets &nbsp;·&nbsp; 📊 Check today's rates below &nbsp;·&nbsp; </span></div>
@@ -137,10 +140,6 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
     </div>
     <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy</h3><div id="rates"></div>
       <p class="small" id="ratesNote" style="margin-top:8px"></p></div>
-    <div class="card hidden" id="adminCard">
-      <h3>👑 Admin Dashboard</h3>
-      <div id="adminBody" class="muted">Loading…</div>
-    </div>
   </section>
 
   <!-- SELL -->
@@ -268,6 +267,14 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
     <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre id="terms">Loading…</pre></div>
     <div class="card"><h3>🔒 Privacy Policy</h3><pre id="privacy">Loading…</pre></div>
   </section>
+  <!-- ADMIN (admin account only; button/page never shown to users) -->
+  <section class="tab" id="tab-admin">
+    <h2>👑 Admin Dashboard</h2>
+    <div class="card" id="adminCard">
+      <div id="adminBody" class="muted">Loading…</div>
+    </div>
+    <button class="btn2" onclick="go('home')">⬅️ Back to Home</button>
+  </section>
 </div>
 
 <nav id="nav" class="hidden">
@@ -276,6 +283,7 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
   <button data-tab="escrow" class="centre" onclick="go('escrow')"><span class="ic">🤝</span>Escrow</button>
   <button data-tab="referrals" onclick="go('referrals')"><span class="ic">👥</span>Referrals</button>
   <button data-tab="wallet" onclick="go('wallet')"><span class="ic">👛</span>Wallet</button>
+  <button data-tab="admin" id="navAdmin" class="hidden" onclick="go('admin')"><span class="ic">👑</span>Admin</button>
 </nav>
 <div class="toast" id="toast"></div>
 
@@ -375,6 +383,7 @@ async function api(path, body){
   return d;
 }
 function go(tab){
+  if (tab==='admin' && !(me && me.is_admin)){ toast('👑 Admin only'); tab='home'; }
   document.querySelectorAll('.tab').forEach(s=>s.classList.remove('active'));
   $('tab-'+tab).classList.add('active');
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active', b.dataset.tab===tab));
@@ -385,6 +394,20 @@ function go(tab){
   if (tab==='referrals') loadReferrals();
   if (tab==='advertise') loadAdvertise();
   if (tab==='wallet') loadWallet();
+  if (tab==='admin') loadAdmin();
+}
+/* Deep link: t.me/<bot>?startapp=admin (pinned button in the private
+   CLOTD Orders group) or APP_URL?startapp=admin opens straight here.
+   Non-admins opening it just land on Home — page/button stay hidden
+   and every /api/admin/* call is 403 server-side. */
+function wantsAdmin(){
+  try{
+    const sp = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+    if (sp === 'admin') return true;
+    const q = new URLSearchParams(location.search);
+    return q.get('startapp') === 'admin' || q.get('admin') === '1' ||
+           location.hash === '#admin';
+  }catch(e){ return false; }
 }
 async function connect(){
   $('authStatus').textContent = 'Preparing sign-in…';
@@ -418,7 +441,11 @@ async function start(){
     $('trustBar').style.width = t.progress_pct+'%';
   }
   await loadRates();
-  if (me.is_admin){ $('adminCard').classList.remove('hidden'); loadAdmin(); }
+  if (me.is_admin){
+    $('adminTopBtn').classList.remove('hidden');
+    $('navAdmin').classList.remove('hidden');
+    if (wantsAdmin()) go('admin');
+  }
 }
 async function loadRates(){
   const d = await api('/api/rates'); rates = d.tokens;
