@@ -49,7 +49,7 @@ IMAGE_MAX_BYTES = 500 * 1024
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
-1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Desk prices may differ from market prices. The quote shown before you confirm is the final price you receive or pay for that order. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
+1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Desk prices may differ from market prices. The quote shown before you confirm is the final price you receive or pay for that order. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the payment details shown for your order (M-Pesa, $ USDT BSC (BEP20) address, or another listed method), submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
 2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Some assets (e.g. PI, WLD, SLC, ATOK) move especially fast. Conversion: $1 = KSh __USD_KES__. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
@@ -58,10 +58,10 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 7. Send only assets you own. The desk may decline, limit or cancel any order, and may ask for extra verification.
 8. 🛡 Scam warning: never share PIN, OTP, password or seed phrase — the desk will never ask. Admins never DM first asking for money. Only use the official bot/app; fake bots and "support" accounts are scams. Example: if Mike or Joy messages you claiming to be desk support asking for a seed phrase, it is a scam — block them.
 9. Payment time: 1 minute to 6 hours after your deposit is verified, during desk hours.
-10. Referrals, red packets & wallet: bonus $0.005 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code. Referral, red packet and task rewards land in your wallet balance. Withdrawals: minimum $2, fee 5% of the amount (you receive 95%), BSC USDT or M-Pesa.
-11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% is deducted from the agreed price: the buyer funds the full agreed price, Admin keeps 5% and the seller receives 95% on release (e.g. price $10 → buyer funds $10, fee $0.50, seller receives $9.50). Both sides see the price, fee and seller-receives amount before agreeing/funding, so agree between yourselves who bears the fee. If the escrow is refunded to the buyer (dispute/cancel), the buyer gets the full funded price back — no fee is kept. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (USDT BSC BEP20 or M-Pesa only, only to the address/number shown) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
+10. Referrals, red packets & wallet: bonus $0.005 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code. Referral, red packet and task rewards land in your wallet balance. Withdrawals: minimum $2, fee 5% of the amount (you receive 95%), $ USDT BSC (BEP20) address or M-Pesa.
+11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% is deducted from the agreed price: the buyer funds the full agreed price, Admin keeps 5% and the seller receives 95% on release (e.g. price $10 → buyer funds $10, fee $0.50, seller receives $9.50). Both sides see the price, fee and seller-receives amount before agreeing/funding, so agree between yourselves who bears the fee. If the escrow is refunded to the buyer (dispute/cancel), the buyer gets the full funded price back — no fee is kept. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (only to a payment method/address shown for that escrow — $ USDT BSC (BEP20), M-Pesa, or another listed method) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
 12. 🎯 Tasks: tasks live on the Referrals page. Tap a task, complete it (e.g. follow/join the linked channel, group or account), then wait — verification takes about 5 minutes ("Updating… verifying") before the reward credits to your wallet balance. One claim per user per task; tasks are first come, first served and close when all spots are taken. Do not unfollow/leave immediately after claiming, use bots/multi-accounts, or fake completion — abuse means reward removal, trust-score loss and possible ban.
-13. 📣 Advertise (advertiser tasks): advertising opens once the desk reaches 250 users. Price is $0.04 per user ($10 at 250 users, $20 at 500), paid in USDT on BSC (BEP20) only to the address shown in the app. You submit your social/group link, a short description, payment screenshot and tx hash; every advert is reviewed before approval and may be rejected (scams, impersonation, illegal or misleading adverts are rejected; payment for a rejected advert is refunded to your sending wallet minus network fee). Approved adverts become a task on the Referrals page: each user who completes it earns $0.02 and the desk keeps $0.02 per user as commission (e.g. $10 buys 250 completions: $5 to users, $5 commission). Spots are first come, first served; a bot message tells users a new task is available. You are responsible for what you advertise.
+13. 📣 Advertise (advertiser tasks): advertising opens once the desk reaches 250 users. Price is $0.04 per user ($10 at 250 users, $20 at 500), paid to a payment method shown in the app ($ USDT BSC (BEP20) or another listed method). You submit your social/group link, a short description, payment screenshot and tx hash; every advert is reviewed before approval and may be rejected (scams, impersonation, illegal or misleading adverts are rejected; payment for a rejected advert is refunded to your sending wallet minus network fee). Approved adverts become a task on the Referrals page: each user who completes it earns $0.02 and the desk keeps $0.02 per user as commission (e.g. $10 buys 250 completions: $5 to users, $5 commission). Spots are first come, first served; a bot message tells users a new task is available. You are responsible for what you advertise.
 14. 🛡 Trust score & levels: every user starts at 500/1000 trust. Completed sells, escrows, tasks and referrals raise your trust and XP/level; cancelled/rejected orders, lost disputes and abuse lower trust. Banned users drop to 0. Admin may adjust trust for abuse or mistakes. Trust/levels are reputation only — they are not money and cannot be withdrawn or transferred.
 15. 📱 One rewards account per device: rewards — tasks, red packets and referral withdrawals — are one account per device. If a device has already claimed rewards under one account, a second account on the same device will be refused those rewards (trading is still allowed). Using multiple accounts on one device to farm rewards is abuse and may lead to reward removal, restriction or ban. Admin may whitelist genuine shared-device cases (e.g. family members sharing one phone) — contact Support if you think you were refused by mistake.
 16. By creating an order, claiming a red packet or task, opening/joining an escrow or submitting an advert you accept these terms.
@@ -266,6 +266,11 @@ def ensure_schema():
         "CREATE TABLE IF NOT EXISTS device_reward_claims("
         "device_hash TEXT PRIMARY KEY, user_id INTEGER, "
         "kind TEXT DEFAULT '', created_at INTEGER)",
+        "CREATE TABLE IF NOT EXISTS payment_methods("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT, value TEXT,"
+        "note TEXT DEFAULT '', for_escrow INTEGER DEFAULT 0,"
+        "for_buy INTEGER DEFAULT 0, for_advertise INTEGER DEFAULT 0,"
+        "active INTEGER DEFAULT 1, created_at INTEGER, updated_at INTEGER)",
         "CREATE TABLE IF NOT EXISTS support_messages("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT,"
         "first_name TEXT, message TEXT, source TEXT DEFAULT 'app',"
@@ -637,6 +642,97 @@ def save_payment_details(data):
     if not changed:
         raise ValueError("Nothing to save.")
     return payment_details_public()
+
+
+PAYMENT_PURPOSES = ("escrow", "buy", "advertise")
+
+
+def _payment_method_public(r):
+    d = dict(r)
+    for k in ("for_escrow", "for_buy", "for_advertise", "active"):
+        d[k] = bool(d.get(k))
+    d["purposes"] = [p for p in PAYMENT_PURPOSES if d.get("for_" + p)]
+    return d
+
+
+def payment_methods_all():
+    ensure_schema()
+    return [_payment_method_public(r) for r in q(
+        "SELECT * FROM payment_methods ORDER BY id")]
+
+
+def payment_methods_for(purpose):
+    if purpose not in PAYMENT_PURPOSES:
+        return []
+    ensure_schema()
+    return [_payment_method_public(r) for r in q(
+        f"SELECT * FROM payment_methods WHERE active=1 AND for_{purpose}=1 "
+        "ORDER BY id")]
+
+
+def payment_methods_text(purpose, html=False):
+    """Extra receiving destinations for a purpose, as instruction lines."""
+    rows = payment_methods_for(purpose)
+    if not rows:
+        return ""
+    lines = ["Also accepted:"]
+    for m in rows:
+        note = f" ({m['note']})" if m.get("note") else ""
+        if html:
+            import html as _h
+            lines.append(f"• {_h.escape(m['label'])}{_h.escape(note)}: "
+                         f"<code>{_h.escape(m['value'])}</code>")
+        else:
+            lines.append(f"• {m['label']}{note}: {m['value']}")
+    return "\n".join(lines)
+
+
+def save_payment_method(data):
+    """Admin CRUD for extra receiving destinations (Binance UID, ETH…)."""
+    ensure_schema()
+    data = data or {}
+    action = str(data.get("action") or "add").strip().lower()
+    if action == "delete":
+        mid = int(data.get("id") or 0)
+        _, rowcount, _ = db.execute(
+            "DELETE FROM payment_methods WHERE id=?", (mid,))
+        if not rowcount:
+            raise ValueError("Payment method not found.")
+        return payment_methods_all()
+    if action not in ("add", "edit"):
+        raise ValueError("Action must be add, edit or delete.")
+    label = str(data.get("label") or "").strip()[:60]
+    value = str(data.get("value") or "").strip()[:200]
+    note = str(data.get("note") or "").strip()[:120]
+    purposes = data.get("purposes")
+    if isinstance(purposes, (list, tuple)):
+        flags = {p: p in purposes for p in PAYMENT_PURPOSES}
+    else:
+        flags = {p: bool(data.get("for_" + p)) for p in PAYMENT_PURPOSES}
+    if len(label) < 2:
+        raise ValueError("Enter a label, e.g. Binance UID or ETH ERC20.")
+    if not value:
+        raise ValueError("Enter the address / UID / number.")
+    if not any(flags.values()):
+        raise ValueError("Tick at least one: Escrow, Buy payment or Advertise.")
+    active = 1 if data.get("active", True) else 0
+    now = int(time.time())
+    if action == "add":
+        db.execute(
+            "INSERT INTO payment_methods(label,value,note,for_escrow,for_buy,"
+            "for_advertise,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (label, value, note, int(flags["escrow"]), int(flags["buy"]),
+             int(flags["advertise"]), active, now, now))
+    else:
+        mid = int(data.get("id") or 0)
+        _, rowcount, _ = db.execute(
+            "UPDATE payment_methods SET label=?,value=?,note=?,for_escrow=?,"
+            "for_buy=?,for_advertise=?,active=?,updated_at=? WHERE id=?",
+            (label, value, note, int(flags["escrow"]), int(flags["buy"]),
+             int(flags["advertise"]), active, now, mid))
+        if not rowcount:
+            raise ValueError("Payment method not found.")
+    return payment_methods_all()
 
 
 
@@ -1824,6 +1920,11 @@ def escrow_public(e, uid):
         else:
             e["hold_instruction"] = (f"Send exactly KSh {e['amount_usd'] * USD_KES:,.0f} "
                                      f"via M-Pesa to {payment_detail("escrow_mpesa")}")
+        if e["you_are"] == "buyer":
+            e["payment_methods"] = payment_methods_for("escrow")
+            _alt = payment_methods_text("escrow")
+            if _alt:
+                e["hold_instruction"] += "\n" + _alt
     return e
 
 
@@ -1847,7 +1948,11 @@ def advertise_state(users=None):
             "price_per_user_usd": ADVERTISE_PRICE_PER_USER, "cost_usd": cost,
             "slots": slots, "reward_per_user_usd": ADVERTISE_TASK_REWARD,
             "commission_per_user_usd": round(ADVERTISE_PRICE_PER_USER - ADVERTISE_TASK_REWARD, 2),
-            "pay_address": payment_detail("advertise_bsc"), "pay_network": "USDT BSC (BEP20) only",
+            "pay_address": payment_detail("advertise_bsc"),
+            "pay_network": ("$ USDT BSC (BEP20) or another listed method"
+                            if payment_methods_for("advertise")
+                            else "$ USDT BSC (BEP20) only"),
+            "payment_methods": payment_methods_for("advertise"),
             "override": override}
 
 
@@ -2191,6 +2296,8 @@ class handler(BaseHTTPRequestHandler):
                 "editable_texts": safe("editable_texts", editable_texts_public, {}),
                 "payment_details": safe("payment_details",
                                         payment_details_public, {}),
+                "payment_methods": safe("payment_methods",
+                                        payment_methods_all, []),
                 "pending_withdrawals": withdrawals,
                 "ledger": {"paid_count": paid["c"], "paid_usd": paid["usd"],
                            "paid_kes": paid["kes"],
@@ -2354,6 +2461,9 @@ class handler(BaseHTTPRequestHandler):
             pay_info = (f"Pay KSh {qq['total_kes']:,.2f} via M-Pesa to {payment_detail('buy_mpesa')}"
                         if method == "mpesa" else
                         f"Pay ${qq['total_usd']:,.2f} USDT (BSC / BEP20) to {payment_detail('buy_bsc')}")
+            _alt = payment_methods_text("buy")
+            if _alt:
+                pay_info += "\n" + _alt
             queue("buy_order_notify", {"order_id": oid, "amount": amount,
                                        "symbol": t["symbol"],
                                        "total_kes": qq["total_kes"],
@@ -2365,6 +2475,7 @@ class handler(BaseHTTPRequestHandler):
                                "display": qq["display"], "amount": amount,
                                "symbol": t["symbol"], "pay_method": method,
                                "pay_info": pay_info,
+                               "payment_methods": payment_methods_for("buy"),
                                "pay_copy": payment_detail("buy_mpesa") if method == "mpesa" else payment_detail("buy_bsc"),
                                "receive_detail": detail,
                                "expiry_minutes": ORDER_EXPIRY_MIN})
@@ -2414,7 +2525,7 @@ class handler(BaseHTTPRequestHandler):
             if amount > wallet_balance(uid) + 1e-9:
                 raise ValueError("Amount above your balance.")
             if method not in ("bsc", "mpesa") or not detail:
-                raise ValueError("Choose BSC USDT or M-Pesa and enter the detail.")
+                raise ValueError("Choose $ USDT BSC (BEP20) address or M-Pesa and enter the detail.")
             check_device_reward(uid)  # one rewards account per device
             wid = "WD-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
             fee = round(amount * 0.05, 4)
@@ -2603,8 +2714,11 @@ class handler(BaseHTTPRequestHandler):
                 or link.startswith("t.me/") or link.startswith("@")):
             raise ValueError("Link must be a full https:// link (group, X, Instagram, Facebook…).")
         if not proof:
-            raise ValueError(f"Pay ${st['cost_usd']:,.2f} USDT BSC (BEP20) to "
-                             f"{payment_detail('advertise_bsc')} and enter the tx hash.")
+            _alt = payment_methods_text("advertise")
+            raise ValueError(f"Pay ${st['cost_usd']:,.2f} $ USDT BSC (BEP20) to "
+                             f"{payment_detail('advertise_bsc')}"
+                             + (f"\n{_alt}" if _alt else "")
+                             + " and enter the tx hash / proof.")
         shot, mime = validate_image_b64(data.get("screenshot_b64", ""),
                                         "Payment screenshot")
         _, _, last = db.execute(
@@ -2665,6 +2779,9 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/admin/payment-details":
             return self._json({"ok": True,
                                "payment_details": save_payment_details(data)})
+        if path == "/api/admin/payment-methods":
+            return self._json({"ok": True,
+                               "payment_methods": save_payment_method(data)})
         if path == "/api/admin/device":
             return self._json(admin_device_action(
                 data.get("user_id"), str(data.get("action", ""))))
