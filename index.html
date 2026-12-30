@@ -93,6 +93,21 @@ scrollbar-width:thin;padding-right:2px}
 .view-more{width:auto;flex:0 0 auto;padding:6px 12px;border-radius:99px;
 background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-size:12px}
 .chg-up{color:var(--green);font-weight:700}.chg-down{color:var(--red);font-weight:700}
+
+/* No sideways scroll: nothing may exceed the phone width, long
+   addresses/usernames wrap, action buttons wrap instead of clipping. */
+html,body{max-width:100%;overflow-x:hidden}
+body{width:100%}
+section,.card,#adminBody,#adminBody details,#adminBody summary{max-width:100%;min-width:0;overflow-wrap:anywhere}
+button,input,select,textarea{max-width:100%;min-width:0}
+button{white-space:normal;overflow-wrap:anywhere}
+.row{flex-wrap:wrap}
+.rate>*{min-width:0;overflow-wrap:anywhere}
+.stat{min-width:0;overflow-wrap:anywhere}
+pre{overflow-wrap:anywhere}
+.user-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+.user-actions button{padding:10px 4px;font-size:13px;line-height:1.25}
+.add-balance{margin-top:8px}
 </style>
 </head>
 <body>
@@ -882,8 +897,8 @@ function toggleHistory(){ historyExpanded = !historyExpanded; renderHistory(); }
 async function loadHistory(){
   const d = await api('/api/wallet').catch(e=>({error:e.message}));
   if (d.error) return;
-  historyRows = d.history.map(c => `<div class="rate"><span>${esc(c.order_id||'credit')}</span>
-    <span>$${Number(c.amount_usd).toFixed(3)} ${c.paid_out?'· paid out':''}</span></div>`)
+  historyRows = d.history.map(c => `<div class="rate"><span>${esc(c.label||c.order_id||'credit')}</span>
+    <span>$${Number(c.amount_usd).toFixed(3)} · ${esc(c.status_label||(c.paid_out?'withdrawn':'in balance'))}</span></div>`)
     .concat(d.withdrawals.map(w => `<div class="rate"><span>🏧 ${esc(w.id)}</span>
     <span>$${Number(w.amount_usd).toFixed(2)} · ${esc(w.status)}</span></div>`));
   renderHistory();
@@ -1289,15 +1304,34 @@ function renderAdminUsers(){
     ${u.device_whitelisted?'· ✅ device whitelisted':''}
     ${u.has_device?'· 📱 '+esc(u.device_hash_short||''):''}</span><br>
     <span class="small">🛡 ${u.trust}/1000 · Lv.${u.level} ${esc(u.level_name)}</span></span>
-    <div class="row" style="flex-wrap:wrap">
+    <div class="user-actions">
       <button class="btn2" onclick="document.getElementById('trustUserId').value=${u.id};toast('User ${u.id} selected for trust adjust')">🛡 Trust</button>
       <button class="${u.banned?'btn-green':'btn-red'}" onclick="adminBanUser(${u.id},${u.banned?'false':'true'})">${u.banned?'✅ Unban':'🚫 Ban'}</button>
-      <button class="btn2" onclick="adminTesterUser(${u.id},${u.is_tester?'false':'true'})">${u.is_tester?'🧪 Remove tester':'🧪 Add tester'}</button>
+      <button class="btn2" onclick="toggleAddBalance(${u.id})">💰 Add balance</button>
       <button class="${u.restricted?'btn-green':'btn2'}" onclick="adminRestrictUser(${u.id},${u.restricted?'false':'true'})">${u.restricted?'✅ Unrestrict':'⛔ Restrict'}</button>
       <button class="${u.device_whitelisted?'btn-green':'btn2'}" onclick="adminDeviceUser(${u.id},'${u.device_whitelisted?'unwhitelist':'whitelist'}')">${u.device_whitelisted?'📱 Unwhitelist device':'📱 Whitelist device'}</button>
       <button class="btn2" onclick="adminDeviceUser(${u.id},'reset')">📱 Reset device</button>
+    </div>
+    <div class="add-balance hidden" id="addBal-${u.id}">
+      <div class="row"><input id="balAmt-${u.id}" type="number" inputmode="decimal" placeholder="Amount USD e.g. 1.50">
+      <input id="balReason-${u.id}" placeholder="Reason (shown in history)"></div>
+      <button class="btn" onclick="adminAddBalance(${u.id},'${esc(u.username||u.id)}')">✅ Confirm add balance</button>
     </div></div>`).join('') || '<p class="muted">No users match.</p>';
 }
+function toggleAddBalance(uid){
+  const el=$('addBal-'+uid); if(el) el.classList.toggle('hidden');
+}
+async function adminAddBalance(uid,name){ try{
+  const amount=parseFloat($('balAmt-'+uid).value);
+  const reason=$('balReason-'+uid).value.trim();
+  if (!(amount>0)) return toast('❌ Enter an amount above $0.');
+  if (reason.length<3) return toast('❌ Enter a reason — it shows in their history.');
+  if (!confirm('Add $'+amount.toFixed(2)+' to @'+name+' balance?\nReason: '+reason)) return;
+  const r=await api('/api/admin/add-balance',{user_id:uid,amount_usd:amount,reason});
+  toast('💰 Added $'+Number(r.amount_usd).toFixed(2)+' to '+uid+' — new balance $'+Number(r.balance_usd).toFixed(2));
+  window._draftClear=['balAmt-'+uid,'balReason-'+uid];
+  loadAdmin();
+ }catch(e){ toast('❌ '+e.message); } }
 async function adminDeviceUser(uid,action){ try{
   if (action==='reset' && !confirm('Reset device for user '+uid+'? Their stored device hash and reward-device claim are cleared.')) return;
     await api('/api/admin/device',{user_id:uid,action});
