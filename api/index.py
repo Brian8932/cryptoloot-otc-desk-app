@@ -417,6 +417,7 @@ def _hash(s):
 
 # ---------------- pricing (mirrors bot.py) ----------------
 _price_cache = {}
+_change_cache = {}
 
 
 def market_price_usd(market_id):
@@ -426,12 +427,15 @@ def market_price_usd(market_id):
         return hit[1]
     try:
         url = ("https://api.coingecko.com/api/v3/simple/price?ids="
-               + urllib.parse.quote(market_id) + "&vs_currencies=usd")
+               + urllib.parse.quote(market_id) + "&vs_currencies=usd&include_24hr_change=true")
         req = urllib.request.Request(url, headers={"User-Agent": "CLOTD/1.0"})
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.loads(r.read())
         price = float(data[market_id]["usd"])
         _price_cache[market_id] = (now, price)
+        ch = data[market_id].get("usd_24h_change")
+        if ch is not None:
+            _change_cache[market_id] = (now, float(ch))
         return price
     except Exception:
         return hit[1] if hit else None
@@ -453,10 +457,15 @@ def slc_market_price_usd():
         return hit[1]
     try:
         req = urllib.request.Request(
-            "https://api.mexc.com/api/v3/ticker/price?symbol=SLCUSDT",
+            "https://api.mexc.com/api/v3/ticker/24hr?symbol=SLCUSDT",
             headers={"User-Agent": "CLOTD/1.0"})
         with urllib.request.urlopen(req, timeout=10) as r:
-            price = float(json.loads(r.read())["price"])
+            tick = json.loads(r.read())
+            price = float(tick.get("lastPrice") or tick["price"])
+            ch = tick.get("priceChangePercent")
+            if ch is not None:
+                # MEXC returns a fraction (0.0079 = +0.79%)
+                _change_cache["SLCUSDT"] = (now, float(ch) * 100.0)
         if price > 0:
             _price_cache["SLCUSDT"] = (now, price)
             return price
@@ -638,6 +647,41 @@ def buy_assets_public():
     return [buy_asset_public(t, liq) for t in live_tokens()]
 
 
+def market_change_24h(tok):
+    """24h % change for live-market tokens (PI/WLD/SLC), else None."""
+    sym, mid = tok.get("symbol"), tok.get("market_id")
+    key = "SLCUSDT" if sym == "SLC" else mid
+    if not key:
+        return None
+    hit = _change_cache.get(key)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    if sym == "SLC":
+        slc_market_price_usd()
+    elif mid:
+        market_price_usd(mid)
+    hit = _change_cache.get(key)
+    return hit[1] if hit else None
+
+
+def completed_order_counts():
+    try:
+        return {r["symbol"]: int(r["c"]) for r in q(
+            "SELECT symbol, COUNT(*) c FROM orders WHERE status='paid' "
+            "GROUP BY symbol")}
+    except Exception:
+        return {}
+
+
+def rates_tokens_sorted():
+    """Most-traded first (completed orders desc); default order breaks ties."""
+    counts = completed_order_counts()
+    toks = live_tokens()
+    if not any(counts.get(t["symbol"]) for t in toks):
+        return toks, counts
+    return sorted(toks, key=lambda t: -counts.get(t["symbol"], 0)), counts
+
+
 def restore_buy_liquidity(order):
     if not order or (order.get("direction") or "sell") != "buy" \
             or not order.get("liquidity_reserved"):
@@ -662,9 +706,15 @@ def live_tokens():
     return q("SELECT * FROM tokens WHERE active=1 ORDER BY sort, symbol")
 
 
-def token_public(t):
+def token_public(t, liq=None, counts=None):
+    stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
             "price_display": price_display(t), "price_short": price_short(t),
+            "sell_price_display": (buy_price_display(t)
+                                   if t["category"] != "soon" else None),
+            "liquidity": stock, "in_stock": stock > 0 and t["category"] != "soon",
+            "change_24h_pct": market_change_24h(t),
+            "completed_orders": (counts or {}).get(t["symbol"], 0),
             "min_amount": t["min_amount"],
             "max_amount": t["max_amount"],
             "deposit_info": (t.get("deposit_info") or "").replace("<code>", "").replace("</code>", ""),
@@ -885,8 +935,11 @@ class handler(BaseHTTPRequestHandler):
                 "balance_usd": wallet_balance(uid), "bot_username": BOT_USERNAME,
                 "trust": trust_profile(uid)})
         if path == "/api/rates":
+            _toks, _c = rates_tokens_sorted()
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
-                               "tokens": [token_public(t) for t in live_tokens()]})
+                               "spread_pct": buy_spread_pct(),
+                               "tokens": [token_public(t, buy_liquidity_map(), _c)
+                                          for t in _toks]})
         if path == "/api/buy":
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
                                "spread_pct": buy_spread_pct(),
