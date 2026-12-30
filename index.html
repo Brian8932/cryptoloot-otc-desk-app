@@ -84,8 +84,6 @@ scrollbar-width:thin;padding-right:2px}
 .view-more{width:auto;flex:0 0 auto;padding:6px 12px;border-radius:99px;
 background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-size:12px}
 .chg-up{color:var(--green);font-weight:700}.chg-down{color:var(--red);font-weight:700}
-.buy-sell-at{margin:2px 0 10px;font-size:15px}
-.buy-sell-at b{color:var(--orange2)}
 </style>
 </head>
 <body>
@@ -116,7 +114,7 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
     </div>
     <div class="row">
       <button class="btn" onclick="showSell()">💰 Sell to Desk</button>
-      <button class="btn2" onclick="go('buy')">🛒 Buy from Desk<br><span class="small">In-stock assets · prices + stock</span></button>
+      <button class="btn2" onclick="go('buy')">🛒 Buy from Desk<br><span class="small">In-stock assets · quote shows price</span></button>
     </div>
     <div class="card" style="margin-top:12px">
       <h3>🧧 Red Packet</h3>
@@ -128,7 +126,7 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
       <button class="btn2" onclick="go('advertise')">📣 Advertise<br><span class="small">Tasks for your group / socials</span></button>
       <button class="btn2" onclick="openLink('https://t.me/Bitmaxie')">🔑 Sell Accounts<br><span class="small">LinkedIn · Tinder — DM @Bitmaxie</span></button>
     </div>
-    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy / We Sell</h3><div id="rates"></div>
+    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy</h3><div id="rates"></div>
       <p class="small" id="ratesNote" style="margin-top:8px"></p></div>
     <div class="card hidden" id="adminCard">
       <h3>👑 Admin Dashboard</h3>
@@ -168,15 +166,12 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
   <!-- BUY -->
   <section class="tab" id="tab-buy">
     <h2>🛒 Buy from Desk</h2>
-    <div class="card"><h3>📊 We Sell At <span class="small" id="buySpreadNote"></span></h3>
-      <div id="buyRates">Loading…</div>
-      <p class="small" style="margin-top:8px">Out-of-stock assets open when Admin adds stock. Stock is reserved when you create a buy order.</p></div>
+    <p class="muted" style="margin-bottom:10px">Pick an in-stock asset and enter an amount — your quote shows the sell price before you order. Stock is reserved when you create a buy order.</p>
     <div class="card" id="buyForm">
       <div class="sell-asset-head"><span id="buyIcon"></span><label>Asset</label>
       <span class="muted" id="buyIconName"></span></div>
       <select id="buySymbol" onchange="updateBuyIcon()"></select>
       <label>Amount</label><input id="buyAmount" type="number" inputmode="decimal" placeholder="e.g. 500">
-      <p class="buy-sell-at" id="buySellAt">We sell at: …</p>
       <button class="btn2" onclick="getBuyQuote()">Get quote</button>
       <div id="buyQuoteBox" style="margin-top:12px"></div>
       <div id="buyPayBox" class="hidden" style="margin-top:12px">
@@ -203,11 +198,9 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
     <div class="card"><div class="card-head"><h3>🧾 Orders</h3>
       <button class="view-more hidden" id="ordersViewMore" onclick="toggleOrders()">View more</button></div>
       <div class="scroll-box" id="ordersList">Loading…</div></div>
-    <div class="card"><h3>🆘 Support</h3>
-      <p class="muted" style="margin-bottom:10px">Replies come in the bot DM. Include your order ID if it's about an order. Never send PIN/OTP/seed phrase.</p>
-      <textarea id="supportMsg" rows="3" placeholder="Type your message…"></textarea>
-      <button class="btn" onclick="sendSupport()">Send to support</button></div>
-    <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre id="terms">Loading…</pre></div>
+    <div class="card"><div class="card-head"><h3>History</h3>
+      <button class="view-more hidden" id="historyViewMore" onclick="toggleHistory()">View more</button></div>
+      <div class="scroll-box" id="history">Loading…</div></div>
   </section>
 
   <!-- ESCROW -->
@@ -259,9 +252,12 @@ background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-s
         <button class="btn" onclick="withdraw()">🏧 Request withdrawal</button>
       </div>
     </div>
-    <div class="card"><div class="card-head"><h3>History</h3>
-      <button class="view-more hidden" id="historyViewMore" onclick="toggleHistory()">View more</button></div>
-      <div class="scroll-box" id="history">Loading…</div></div>
+    <div class="card"><h3>🆘 Support</h3>
+      <p class="muted" style="margin-bottom:10px">Replies come in the bot DM. Include your order ID if it's about an order. Never send PIN/OTP/seed phrase.</p>
+      <textarea id="supportMsg" rows="3" placeholder="Type your message…"></textarea>
+      <button class="btn" onclick="sendSupport()">Send to support</button></div>
+    <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre id="terms">Loading…</pre></div>
+    <div class="card"><h3>🔒 Privacy Policy</h3><pre id="privacy">Loading…</pre></div>
   </section>
 </div>
 
@@ -413,11 +409,11 @@ async function loadRates(){
     const chg = (t.change_24h_pct === null || t.change_24h_pct === undefined) ? ''
       : ` <span class="${t.change_24h_pct >= 0 ? 'chg-up' : 'chg-down'}">${t.change_24h_pct >= 0 ? '▲' : '▼'} ${Math.abs(t.change_24h_pct).toFixed(2)}% 24h</span>`;
     const body = t.category==='soon' ? '🔜 coming soon'
-      : `We buy: ${esc(t.price_display)}<br>We sell: ${esc(t.sell_price_display || 'rate updating')}${t.in_stock ? ' · stock ' + t.liquidity : ' · out of stock'}`;
+      : `We buy: ${esc(t.price_display)}`;
     return `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span>${chg}</span></span>
      <span class="price">${body}</span></div>`;
   }).join('');
-  $('ratesNote').textContent = `Most traded first. We sell at desk price + ${d.spread_pct ?? 25}% spread, only where stock is available. Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
+  $('ratesNote').textContent = `Most traded first. Buying from the desk? Your quote in Buy from Desk shows the sell price after you enter an amount. Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
   $('sellSymbol').innerHTML = rates.filter(t=>t.category!=='soon')
     .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_short || t.price_display)}</option>`).join('');
   updateSellIcon();
@@ -428,29 +424,21 @@ function updateBuyIcon(){
   const t = buyAssets.find(r => r.symbol === $('buySymbol').value);
   $('buyIcon').innerHTML = t ? coinIcon(t.symbol) : '';
   $('buyIconName').textContent = t ? t.name + ' · stock ' + t.liquidity : '';
-  const el = $('buySellAt');
-  if (el) el.innerHTML = t && t.in_stock
-    ? 'We sell at: <b>' + esc(t.buy_price_display) + '</b> · stock ' + t.liquidity
-    : 'We sell at: <b>🔜 out of stock</b>';
 }
 async function loadBuy(){
   const d = await api('/api/buy').catch(e=>({error:e.message}));
-  if (d.error) return $('buyRates').textContent = d.error;
+  if (d.error) return toast('❌ '+d.error);
   buyAssets = d.assets;
-  $('buySpreadNote').textContent = '(desk price + ' + d.spread_pct + '% spread)';
-  $('buyRates').innerHTML = buyAssets.map(t =>
-    `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span></span>
-     <span class="price">${t.in_stock ? esc(t.buy_price_display) + ' · stock ' + t.liquidity : '🔜 Coming soon / out of stock'}</span></div>`).join('');
   const inStock = buyAssets.filter(t=>t.in_stock);
   $('buySymbol').innerHTML = inStock.length
-    ? inStock.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.buy_price_display)} · stock ${t.liquidity}</option>`).join('')
+    ? inStock.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.name)} · stock ${t.liquidity}</option>`).join('')
     : '<option value="">🔜 No stock right now</option>';
   updateBuyIcon();
 }
 async function getBuyQuote(){
   try{
     const q = await api('/api/buy/quote', {symbol:$('buySymbol').value, amount:parseFloat($('buyAmount').value)});
-    $('buyQuoteBox').innerHTML = `<div class="mono">You buy <b>${q.amount} ${esc(q.symbol)}</b> @ ${esc(q.display)}<br>
+    $('buyQuoteBox').innerHTML = `<div class="mono">We sell at: <b>${esc(q.display)}</b><br>You buy <b>${q.amount} ${esc(q.symbol)}</b><br>
       You pay <b>KSh ${q.total_kes.toFixed(2)}</b> on M-Pesa, or <b>$${q.total_usd.toFixed(2)}</b> USDT (BSC)<br>
       <span class="small">Stock available: ${q.stock} ${esc(q.symbol)} · reserved when you create the order</span></div>`;
     $('buyPayBox').classList.remove('hidden');
@@ -568,8 +556,7 @@ async function loadOrders(){
   const d = await api('/api/orders').catch(e=>({orders:[],error:e.message}));
   myOrders = d.orders || [];
   renderOrders();
-  const t = await api('/api/terms').catch(()=>({terms:''}));
-  $('terms').textContent = t.terms;
+  loadHistory();
 }
 async function sendSupport(){
   try{ await api('/api/support', {message:$('supportMsg').value});
@@ -787,15 +774,21 @@ function renderHistory(){
   btn.textContent = historyExpanded ? 'View less' : 'View more (' + historyRows.length + ')';
 }
 function toggleHistory(){ historyExpanded = !historyExpanded; renderHistory(); }
-async function loadWallet(){
+async function loadHistory(){
   const d = await api('/api/wallet').catch(e=>({error:e.message}));
   if (d.error) return;
-  $('balance').textContent = '$' + d.balance_usd.toFixed(2);
   historyRows = d.history.map(c => `<div class="rate"><span>${esc(c.order_id||'credit')}</span>
     <span>$${Number(c.amount_usd).toFixed(3)} ${c.paid_out?'· paid out':''}</span></div>`)
     .concat(d.withdrawals.map(w => `<div class="rate"><span>🏧 ${esc(w.id)}</span>
     <span>$${Number(w.amount_usd).toFixed(2)} · ${esc(w.status)}</span></div>`));
   renderHistory();
+}
+async function loadWallet(){
+  const d = await api('/api/wallet').catch(e=>({error:e.message}));
+  if (!d.error) $('balance').textContent = '$' + d.balance_usd.toFixed(2);
+  const t = await api('/api/terms').catch(()=>({terms:'',privacy:''}));
+  $('terms').textContent = t.terms;
+  $('privacy').textContent = t.privacy || '';
 }
 function wdPreview(){
   const a = parseFloat($('wdAmount').value);
@@ -843,8 +836,8 @@ async function loadAdmin(){
     <div class="row"><input id="admKes" type="number" placeholder="KSh each">
       <input id="admUsd" type="number" placeholder="USD each"></div>
     <button class="btn2" onclick="adminRate()">Save rate</button>
-    <h3 style="margin-top:14px">🛒 Buy from Desk — spread & stock</h3>
-    <p class="small">Sell price = desk buy price + spread. Stock reserved on buy order, restored on cancel/reject, decremented when paid.</p>
+    <h3 style="margin-top:14px">🛒 Buy from Desk — unlisted spread & stock</h3>
+    <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK). PI/WLD/SLC sell at market +5%; exchange USDT &amp; USDC at live USD/KES. Stock reserved on buy order, restored on cancel/reject, decremented when paid.</p>
     <div class="row"><input id="buySpread" type="number" placeholder="Spread %" value="${d.buy_spread_pct ?? 25}">
       <button class="btn2" onclick="adminBuySpread()">Save spread %</button></div>
     <label>Stock asset</label>
