@@ -849,6 +849,23 @@ async function withdraw(){
 }
 /* ---------- Admin ---------- */
 const ADMIN_DRAFT_IDS=['bcMsg','newSym','newName','newType','newPrice','newCurrency','newMin','newMarketId','newDeposit','taskTitle','taskLink','taskReward','taskMax','taskDesc','trustUserId','trustDelta','admUserId','rpPool','rpMax','rpMode','rpNewCode','rpExpiry'];
+function savedDepositOptions(d){
+  const seen=new Set(), out=[];
+  const add=(label,value)=>{ value=String(value||'').trim();
+    if (!value || seen.has(value)) return; seen.add(value);
+    out.push(`<option value="${esc(value)}">${esc(label)} — ${esc(value.length>34?value.slice(0,34)+'…':value)}</option>`); };
+  const pay=d.payment_details||{};
+  add('🤝 Escrow BSC',pay.escrow_bsc); add('🛒 Buy payment BSC',pay.buy_bsc);
+  add('📣 Advertise BSC',pay.advertise_bsc);
+  add('🤝 Escrow M-Pesa',pay.escrow_mpesa); add('🛒 Buy payment M-Pesa',pay.buy_mpesa);
+  (d.tokens||[]).forEach(t=>add((t.token_type==='exchange'?'🏦 ':'🪙 ')+t.symbol+' deposit',t.deposit_copy));
+  return out.join('');
+}
+function pickSavedDeposit(sel,targetId){
+  if (!sel.value) return;
+  $(targetId).value=sel.value;
+  toast('📋 Saved address/UID filled in — check it, then save');
+}
 async function loadAdmin(){
   const drafts={};
   document.querySelectorAll('#adminBody input,#adminBody textarea,#adminBody select')
@@ -917,8 +934,14 @@ async function loadAdmin(){
       <div class="row"><input id="pay-${k}" value="${esc((d.payment_details||{})[k]||'')}">
         <button class="btn2" style="flex:0 0 64px" data-copy="${esc((d.payment_details||{})[k]||'')}" onclick="copyText(this.dataset.copy,'Copied')">📋 Copy</button></div>`).join('')}
     <button class="btn" onclick="adminSavePayment()">💾 Save addresses</button>
-    <p class="small" style="margin-top:10px">Token deposit destinations (sellers send here):</p>
-    ${d.tokens.map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b><br>
+    <p class="small" style="margin-top:10px"><b>🏦 Exchange UIDs</b> (internal transfer — sellers send USDT here):</p>
+    ${d.tokens.filter(t=>t.token_type==='exchange').map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.name)}</b><br>
+      <span class="small">UID: <b>${esc(t.deposit_copy||'⚠️ not set')}</b><br>${esc(t.deposit_info||'')}</span></span>
+      ${t.deposit_copy?`<button class="btn2" style="padding:7px 10px" data-copy="${esc(t.deposit_copy)}" onclick="copyText(this.dataset.copy,'${esc(t.name)} UID copied')">📋 Copy UID</button>`:''}
+      <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button></div>`).join('')
+      || '<p class="muted">No exchange tokens yet — add one below as Exchange USDT.</p>'}
+    <p class="small" style="margin-top:10px">Other token deposit destinations (sellers send here):</p>
+    ${d.tokens.filter(t=>t.token_type!=='exchange').map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b><br>
       <span class="small">${esc(t.deposit_info||'⚠️ not set')}</span></span>
       ${t.deposit_copy?`<button class="btn2" style="padding:7px 10px" data-copy="${esc(t.deposit_copy)}" onclick="copyText(this.dataset.copy,'${esc(t.symbol)} deposit copied')">📋 Copy</button>`:''}
       <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button></div>`).join('')}
@@ -956,6 +979,10 @@ async function loadAdmin(){
     <div class="row"><input id="newMin" type="number" step="any" placeholder="Min sell amount (0 = none)">
       <input id="newMarketId" placeholder="Market ID (CoinGecko, market only, optional)"></div>
     <label>Deposit address / UID (sellers send here)</label>
+    <select id="newDepositPick" onchange="pickSavedDeposit(this,'newDeposit')">
+      <option value="">📋 Use my saved address / UID… (or type below)</option>
+      ${savedDepositOptions(d)}
+    </select>
     <input id="newDeposit" placeholder="Wallet address / exchange UID / email">
     <label>Start as</label>
     <div class="row">
@@ -989,6 +1016,10 @@ async function loadAdmin(){
       <div class="row"><input id="editMin" type="number" step="any" placeholder="Min sell amount">
         <input id="editMarketId" placeholder="Market ID (market only)"></div>
       <label>Deposit address / UID / instructions</label>
+      <select id="editDepositPick" onchange="pickSavedDeposit(this,'editDeposit')">
+        <option value="">📋 Use my saved address / UID… (or type below)</option>
+        ${savedDepositOptions(d)}
+      </select>
       <textarea id="editDeposit" rows="2"></textarea>
       <div class="row"><select id="editStatus"><option value="live">🟢 Live</option>
         <option value="soon">🔜 Coming soon</option></select>
@@ -1120,7 +1151,7 @@ async function loadAdminSection(name){
 function collapseAdmin(){
   const body=$('adminBody'); if(!body) return;
   window._admOpen = window._admOpen || {};
-  [...body.querySelectorAll('h3')].forEach((h,i)=>{
+  [...body.querySelectorAll('h3')].filter(h=>!h.closest('#tokenEditBox')).forEach((h,i)=>{
     const det=document.createElement('details');
     const key=h.textContent.replace(/[0-9]/g,'').trim();
     det.dataset.key=key;
@@ -1211,9 +1242,13 @@ async function adminResetText(key){ try{
   toast('↩️ '+key+' reset to default'); loadAdmin(); loadWallet();
  }catch(e){ toast('❌ '+e.message); } }
 function adminEditToken(sym){
-  const t=(window._adminTokens||[]).find(x=>x.symbol===sym); if (!t) return;
+  const t=(window._adminTokens||[]).find(x=>x.symbol===sym);
+  if (!t || !$('tokenEditBox')) return toast('⚠️ Token not loaded — tap ↻ Refresh dashboard');
   window._editSymbol=sym;
-  $('tokenEditBox').classList.remove('hidden');
+  const box=$('tokenEditBox');
+  box.classList.remove('hidden');
+  let det=box.closest('details');
+  while (det){ det.open=true; det=det.parentElement && det.parentElement.closest('details'); }
   $('editSymLabel').textContent='— '+sym;
   $('editName').value=t.name||''; $('editType').value=t.token_type||'unlisted';
   $('editPrice').value=(t.pricing==='kes'||t.pricing==='tiered_kes') ? (t.price_kes||'')
@@ -1221,9 +1256,11 @@ function adminEditToken(sym){
   $('editCurrency').value=(t.pricing==='kes'||t.pricing==='tiered_kes')?'kes':'usd';
   $('editMin').value=t.min_amount||0; $('editMarketId').value=t.market_id||'';
   $('editDeposit').value=t.deposit_info||'';
+  if ($('editDepositPick')) $('editDepositPick').value='';
   $('editStatus').value=t.status==='soon'?'soon':'live';
   $('editActive').value=t.active?'1':'0';
-  $('tokenEditBox').scrollIntoView({behavior:'smooth',block:'center'});
+  toast('✏️ Editing '+sym+' — form below the token list');
+  setTimeout(()=>box.scrollIntoView({behavior:'smooth',block:'center'}),60);
 }
 async function adminSaveTokenEdit(){ try{
   const sym=window._editSymbol; if (!sym) return;
