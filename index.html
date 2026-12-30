@@ -304,8 +304,11 @@ function coinBadge(icon){
   return `<span class="coin" style="background:${icon.bg};color:${icon.fg}">${esc(icon.label)}</span>`;
 }
 function coinIcon(symbol){
-  const icon = COIN_ICONS[String(symbol || '').toUpperCase()] ||
-    {label:String(symbol || '?').slice(0,2).toUpperCase(), bg:'#3a3a42', fg:'#fff'};
+  const sym = String(symbol || '').toUpperCase();
+  const palette = ['#6a1b9a','#1565c0','#0e7c66','#ad1457','#e65100','#2e7d32','#4527a0','#00838f'];
+  let hash = 0; for (const c of sym) hash = (hash*31 + c.charCodeAt(0)) >>> 0;
+  const icon = COIN_ICONS[sym] ||
+    {label:sym.slice(0,2) || '?', bg:palette[hash % palette.length], fg:'#fff'};
   if (!icon.img) return coinBadge(icon);
   return `<span class="coin" style="background:${icon.bg}">` +
     `<img src="${COIN_CDN}${icon.img}.svg" alt="" loading="lazy" ` +
@@ -408,13 +411,13 @@ async function loadRates(){
   $('rates').innerHTML = rates.map(t => {
     const chg = (t.change_24h_pct === null || t.change_24h_pct === undefined) ? ''
       : ` <span class="${t.change_24h_pct >= 0 ? 'chg-up' : 'chg-down'}">${t.change_24h_pct >= 0 ? '▲' : '▼'} ${Math.abs(t.change_24h_pct).toFixed(2)}% 24h</span>`;
-    const body = t.category==='soon' ? '🔜 coming soon'
+    const body = (t.status==='soon' || t.category==='soon') ? '🔜 Coming soon'
       : `We buy: ${esc(t.price_display)}`;
     return `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span>${chg}</span></span>
      <span class="price">${body}</span></div>`;
   }).join('');
   $('ratesNote').textContent = `Most traded first. Buying from the desk? Your quote in Buy from Desk shows the sell price after you enter an amount. Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
-  $('sellSymbol').innerHTML = rates.filter(t=>t.category!=='soon')
+  $('sellSymbol').innerHTML = rates.filter(t=>t.status!=='soon' && t.category!=='soon')
     .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_short || t.price_display)}</option>`).join('');
   updateSellIcon();
 }
@@ -831,6 +834,43 @@ async function loadAdmin(){
     <input id="rpExpiry" type="number" placeholder="Expiry hours (optional)">
     <button class="btn" onclick="adminRP()">Create red packet</button>
     <div style="margin-top:8px">${packets}</div>
+    <h3 style="margin-top:14px">🪙 Add new token / exchange USDT</h3>
+    <p class="small">Works for Sell + Buy. Unlisted sells at buy price + spread; market at market ±5%; exchange USDT &amp; stable/USDC sell at live USD/KES. Add as Coming soon now, open live later below.</p>
+    <div class="row"><input id="newSym" placeholder="Symbol e.g. NEW1 / USDT-KRAKEN" style="text-transform:uppercase">
+      <input id="newName" placeholder="Name e.g. New Token"></div>
+    <label>Type</label>
+    <select id="newType" onchange="newTokenTypeHint()">
+      <option value="unlisted">🪙 Unlisted token (spread pricing)</option>
+      <option value="market">📈 Market token (market ±5%)</option>
+      <option value="exchange">🏦 Exchange USDT (internal transfer, FX sell)</option>
+      <option value="stable">💲 Stable / USDC balance (FX sell)</option>
+    </select>
+    <div class="row"><input id="newPrice" type="number" step="any" placeholder="Buy price you pay">
+      <select id="newCurrency"><option value="kes">KSh each</option><option value="usd">USD each</option></select></div>
+    <p class="small" id="newTypeHint"></p>
+    <div class="row"><input id="newMin" type="number" step="any" placeholder="Min sell amount (0 = none)">
+      <input id="newMarketId" placeholder="Market ID (CoinGecko, market only, optional)"></div>
+    <label>Deposit address / UID (sellers send here)</label>
+    <input id="newDeposit" placeholder="Wallet address / exchange UID / email">
+    <label>Start as</label>
+    <div class="row">
+      <button class="btn2" id="newStatusSoon" onclick="setNewTokenStatus('soon')">🔜 Coming soon</button>
+      <button class="btn2" id="newStatusLive" onclick="setNewTokenStatus('live')">🟢 Live now</button>
+    </div>
+    <button class="btn" onclick="adminAddToken()">➕ Add token</button>
+    <h3 style="margin-top:14px">🪙 Tokens — live / coming soon / hide</h3>
+    ${d.tokens.map(t=>{const l=(d.buy_liquidity||[]).find(x=>x.symbol===t.symbol);
+      const state = !t.active ? '🙈 hidden' : (t.status==='soon' ? '🔜 coming soon' : '🟢 live');
+      return `<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b> ${esc(t.name)}<br>
+        <span class="small">${esc(t.token_type||'')} · ${state} · stock ${l?l.cap_amount:0}</span></span>
+        <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        ${t.status==='soon'
+          ? `<button class="btn-green" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','live')">🟢 Go live</button>`
+          : `<button class="btn2" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','soon')">🔜 Coming soon</button>`}
+        ${t.active
+          ? `<button class="btn2" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','hide')">🙈 Hide</button>`
+          : `<button class="btn-green" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','show')">👀 Show</button>`}
+        </span></div>`;}).join('')}
     <h3 style="margin-top:14px">📊 Edit rate</h3>
     <select id="admSymbol">${d.tokens.map(t=>`<option>${esc(t.symbol)}</option>`).join('')}</select>
     <div class="row"><input id="admKes" type="number" placeholder="KSh each">
@@ -845,8 +885,6 @@ async function loadAdmin(){
     <p class="small" id="stockCurrent"></p>
     <div class="row"><input id="liqCap" type="number" placeholder="Stock amount you hold">
       <button class="btn2" onclick="adminLiquidity()">Save stock</button></div>
-    ${d.tokens.map(t=>{const l=(d.buy_liquidity||[]).find(x=>x.symbol===t.symbol);
-      return `<div class="rate"><span>${esc(t.symbol)}</span><span>stock ${l?l.cap_amount:0}</span></div>`;}).join('')}
     <h3 style="margin-top:14px">🤝 Escrow control</h3>
     ${d.escrow ? `<p class="muted">${esc(d.escrow.id)} · ${esc(d.escrow.item)} ·
       price $${Number(d.escrow.amount_usd).toFixed(2)} · fee $${Number(d.escrow.fee_usd).toFixed(2)} ·
@@ -895,6 +933,8 @@ async function loadAdmin(){
     <div class="row" style="margin-top:8px"><button class="btn2" onclick="adminTester(true)">Add tester</button>
       <button class="btn2" onclick="adminTester(false)">Remove tester</button></div>`;
   window._buyLiquidity = d.buy_liquidity || [];
+  setNewTokenStatus(window._newTokenStatus || 'soon');
+  newTokenTypeHint();
   adminStockChange();
 }
 async function adminDesk(open){ await api('/api/admin/desk',{open}); toast(open?'🟢 Desk OPEN':'🔴 Desk CLOSED'); start(); }
@@ -910,6 +950,36 @@ async function adminRate(){ const body={symbol:$('admSymbol').value};
   if ($('admKes').value) body.price_kes=parseFloat($('admKes').value);
   if ($('admUsd').value) body.price_usd=parseFloat($('admUsd').value);
   await api('/api/admin/rates',body); toast('✅ Rate saved'); loadRates(); }
+function setNewTokenStatus(st){
+  window._newTokenStatus = st;
+  const soon=$('newStatusSoon'), live=$('newStatusLive');
+  if (soon) soon.className = st==='soon' ? 'btn' : 'btn2';
+  if (live) live.className = st==='live' ? 'btn-green' : 'btn2';
+}
+function newTokenTypeHint(){
+  const t=$('newType') ? $('newType').value : 'unlisted';
+  const hints={unlisted:'Buy price per token. Desk sells at buy price + spread.',
+    market:'With a Market ID: desk buys market −5%, sells market +5% (price optional). No Market ID: enter buy price, sell is the matching +5%.',
+    exchange:'Buy price = KSh per $1 (e.g. 124). Desk sells at live USD/KES, never above market. Deposit = your exchange UID.',
+    stable:'Buy price per $1 balance (e.g. KSh 105). Desk sells at live USD/KES.'};
+  if ($('newTypeHint')) $('newTypeHint').textContent = hints[t] || '';
+  if (t==='exchange' && $('newCurrency')) $('newCurrency').value='kes';
+}
+async function adminAddToken(){
+  try{ const r=await api('/api/admin/tokens',{
+    symbol:$('newSym').value.trim().toUpperCase(), name:$('newName').value.trim(),
+    token_type:$('newType').value, status:window._newTokenStatus || 'soon',
+    price:$('newPrice').value ? parseFloat($('newPrice').value) : null,
+    currency:$('newCurrency').value,
+    min_amount:parseFloat($('newMin').value||0),
+    deposit:$('newDeposit').value.trim(), market_id:$('newMarketId').value.trim()});
+    toast('✅ '+r.token.symbol+' added — '+(r.token.status==='live'?'🟢 LIVE':'🔜 Coming soon'));
+    loadAdmin(); loadRates(); loadBuy();
+  }catch(e){ toast('❌ '+e.message); } }
+async function adminTokenStatus(sym,action){
+  try{ const r=await api('/api/admin/tokens/status',{symbol:sym,action});
+    toast('✅ '+sym+' → '+action); loadAdmin(); loadRates(); loadBuy();
+  }catch(e){ toast('❌ '+e.message); } }
 function adminStockChange(){
   const sel = $('stockSymbol'); if (!sel) return;
   window._stockSymbol = sel.value;
