@@ -20,6 +20,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 
 BOT_USERNAME = os.environ.get("CLOTD_BOT_USERNAME", "CryptoLootOTCDeskBot")
+DESK_NAME = os.environ.get("CLOTD_DESK_NAME", "CryptoLoot OTC Desk")
 ADMIN_IDS = {int(x) for x in os.environ.get("CLOTD_ADMIN_IDS", "6077082636").split(",") if x.strip()}
 USD_KES = float(os.environ.get("CLOTD_USD_KES", "130.5"))
 SLC_KES_PER_USD = 105.0  # desk pays KSh105 per $1 worth of SLC (live MEXC price)
@@ -196,6 +197,7 @@ def ensure_schema():
         "buy_price_usd REAL DEFAULT 0, updated_at INTEGER)",
         "ALTER TABLE tokens ADD COLUMN token_type TEXT DEFAULT ''",
         "ALTER TABLE tokens ADD COLUMN status TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN restricted INTEGER DEFAULT 0",
         "CREATE TABLE IF NOT EXISTS support_messages("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT,"
         "first_name TEXT, message TEXT, source TEXT DEFAULT 'app',"
@@ -278,6 +280,121 @@ def tester_ids():
 
 def can_use_closed(user_id):
     return user_id in ADMIN_IDS or user_id in tester_ids()
+
+
+RESTRICTED_MSG = ("⛔ Your account is restricted by Admin — you can browse rates "
+                  "and the app, but you cannot sell, buy, use escrow or withdraw "
+                  "right now. Contact 🆘 Support if you think this is a mistake.")
+
+
+def is_restricted(user):
+    if not user or user["id"] in ADMIN_IDS:
+        return False
+    try:
+        return bool(user["restricted"])
+    except Exception:
+        return False
+
+# ---------------- editable texts + payment details (admin dashboard) ----------------
+# Stored in settings (text_terms/text_privacy/text_welcome/text_reminder,
+# pay_*); unset = built-in default below. Reset deletes the setting.
+DEFAULT_WELCOME = ("👋 <b>{desk_name}</b> — {name}\n{status} · Support {support_hours}\n"
+                   "💰 We buy Rubi, Sidra, ITLG, MEC, VERY, SLC, PI, WLD, Airtm & USDT — "
+                   "sell in the Mini App, paid 1 min–6 hrs (M-Pesa/Binance/USDT). 🛒 Buy in-stock assets in the app too.\n"
+                   "🤝 Escrow 5% deducted from price (min $1), Admin holds it.\n"
+                   "🎁 Earn from tasks, referrals & red packets in the app.\n"
+                   "👇 Tap <b>Open Desk</b> to start.")
+DEFAULT_REMINDER = ("☀️ <b>CryptoLoot OTC Desk</b> — 🟢 OPEN\n"
+                    "💰 Buying Rubi, Sidra, ITLG, MEC, VERY, SLC, PI, WLD, Airtm & USDT. Paid 1 min–6 hrs.\n"
+                    "🤝 Escrow 5% deducted from price (min $1) · 🎁 Earn from tasks, referrals & red packets.\n"
+                    "👇 Tap <b>Open Desk</b> — check today's rates & tasks.")
+TEXT_DEFAULTS = {"terms": TERMS, "privacy": PRIVACY,
+                 "welcome": DEFAULT_WELCOME, "reminder": DEFAULT_REMINDER}
+TEXT_LIMITS = {"terms": 12000, "privacy": 6000, "welcome": 2000, "reminder": 2000}
+
+
+def editable_text(key):
+    v = setting("text_" + key)
+    return v if v else TEXT_DEFAULTS[key]
+
+
+def terms_text():
+    return editable_text("terms")
+
+
+def privacy_text():
+    return editable_text("privacy")
+
+
+def welcome_text(name, status):
+    return (editable_text("welcome")
+            .replace("{desk_name}", DESK_NAME).replace("{name}", str(name))
+            .replace("{status}", status).replace("{support_hours}", SUPPORT_HOURS))
+
+
+def reminder_text():
+    return editable_text("reminder").replace("{desk_name}", DESK_NAME)
+
+
+def plain_text(s):
+    import re
+    return re.sub(r"</?[a-zA-Z][^>]*>", "", s or "")
+
+
+def editable_texts_public():
+    return {k: {"value": plain_text(editable_text(k)) if k in ("terms", "privacy")
+                else editable_text(k),
+                "is_custom": setting("text_" + k) is not None}
+            for k in TEXT_DEFAULTS}
+
+
+def save_editable_text(key, value=None, reset=False):
+    if key not in TEXT_DEFAULTS:
+        raise ValueError("Unknown text — terms, privacy, welcome or reminder.")
+    if reset:
+        db.execute("DELETE FROM settings WHERE key=?", ("text_" + key,))
+        return editable_texts_public()
+    value = str(value or "").strip()
+    if not value:
+        raise ValueError("Text cannot be empty — use Reset to restore the default.")
+    if len(value) > TEXT_LIMITS[key]:
+        raise ValueError(f"Text too long (max {TEXT_LIMITS[key]} characters).")
+    set_setting("text_" + key, value)
+    return editable_texts_public()
+
+
+PAYMENT_KEYS = ("escrow_mpesa", "escrow_bsc", "buy_mpesa", "buy_bsc",
+                "advertise_bsc")
+
+
+def payment_detail(key):
+    v = setting("pay_" + key)
+    if v:
+        return v
+    return {"escrow_mpesa": ESCROW_MPESA, "escrow_bsc": ESCROW_BSC,
+            "buy_mpesa": BUY_MPESA, "buy_bsc": BUY_BSC,
+            "advertise_bsc": ADVERTISE_BSC}[key]
+
+
+def payment_details_public():
+    return {k: payment_detail(k) for k in PAYMENT_KEYS}
+
+
+def save_payment_details(data):
+    changed = []
+    for k in PAYMENT_KEYS:
+        if k in (data or {}):
+            v = str(data[k] or "").strip()[:200]
+            if not v:
+                raise ValueError(f"{k} cannot be empty.")
+            set_setting("pay_" + k, v)
+            changed.append(k)
+    if not changed:
+        raise ValueError("Nothing to save.")
+    return payment_details_public()
+
+
+
 
 
 def wallet_balance(user_id):
@@ -1080,6 +1197,67 @@ def set_token_status(symbol, action):
     return get_token(symbol)
 
 
+def update_token(data):
+    """Admin full token edit: name/type/price/min/deposit/status/active."""
+    ensure_schema()
+    data = data or {}
+    symbol = str(data.get("symbol", "") or "").strip().upper()
+    cur = get_token(symbol)
+    if not cur:
+        raise ValueError(f"Unknown asset {symbol}.")
+    pricing = _tok(cur, "pricing") or "usd"
+    if pricing == "tiered_kes":
+        price, currency = (_tok(cur, "price_kes", 0) or 0), "kes"
+        if not price:
+            try:
+                price = json.loads(_tok(cur, "tiers") or "[]")[-1][1]
+            except Exception:
+                price = 0
+    elif pricing == "kes":
+        price, currency = (_tok(cur, "price_kes", 0) or 0), "kes"
+    else:
+        price, currency = (_tok(cur, "price_usd", 0) or 0), "usd"
+    merged = {"symbol": symbol, "name": cur["name"],
+              "token_type": token_type(cur), "status": token_status(cur),
+              "price": price, "currency": currency,
+              "min_amount": cur["min_amount"],
+              "deposit": cur["deposit_info"] or "",
+              "market_id": _tok(cur, "market_id") or "",
+              "discount_pct": _tok(cur, "discount_pct", 5) or 5}
+    for k in ("name", "token_type", "type", "status", "price", "price_kes",
+              "price_usd", "currency", "min_amount", "min", "deposit",
+              "deposit_info", "market_id", "discount_pct"):
+        if data.get(k) is not None:
+            merged[k] = data[k]
+    # Editing a tiered exchange rate via flat price replaces tiers (same as
+    # Edit-rate); untouched tiers are preserved below.
+    price_changed = any(data.get(k) is not None
+                        for k in ("price", "price_kes", "price_usd", "currency"))
+    row = build_token_row(merged)
+    if pricing == "tiered_kes" and not price_changed and             token_type(cur) == row["token_type"]:
+        row["tiers"] = _tok(cur, "tiers") or row["tiers"]
+        row["pricing"] = "tiered_kes"
+    if pricing == "market" and _tok(cur, "market_id") and             row["token_type"] == "market" and not price_changed:
+        row["pricing"] = "market"
+    active = cur["active"]
+    if data.get("active") is not None:
+        active = 1 if data["active"] else 0
+    db.execute("UPDATE tokens SET name=?,category=?,price_usd=?,market_id=?,"
+               "discount_pct=?,min_amount=?,deposit_info=?,"
+               "referral_eligible=?,active=?,pricing=?,price_kes=?,tiers=?,"
+               "token_type=?,status=? WHERE symbol=?",
+               (row["name"], row["category"], row["price_usd"],
+                row["market_id"], row["discount_pct"], row["min_amount"],
+                row["deposit_info"], row["referral_eligible"], active,
+                row["pricing"], row["price_kes"], row["tiers"],
+                row["token_type"], row["status"], symbol))
+    db.execute("INSERT OR IGNORE INTO buy_liquidity(symbol,cap_amount,"
+               "buy_price_usd,updated_at) VALUES(?,0,0,?)",
+               (symbol, int(time.time())))
+    return get_token(symbol)
+
+
+
 def token_public(t, liq=None, counts=None):
     stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
@@ -1146,10 +1324,10 @@ def escrow_public(e, uid):
     if e["status"] in ("awaiting_payment", "proof_submitted"):
         if e["method"] == "bsc":
             e["hold_instruction"] = (f"Send exactly ${e['amount_usd']:,.2f} USDT "
-                                     f"(BSC / BEP20) to {ESCROW_BSC}")
+                                     f"(BSC / BEP20) to {payment_detail("escrow_bsc")}")
         else:
             e["hold_instruction"] = (f"Send exactly KSh {e['amount_usd'] * USD_KES:,.0f} "
-                                     f"via M-Pesa to {ESCROW_MPESA}")
+                                     f"via M-Pesa to {payment_detail("escrow_mpesa")}")
     return e
 
 
@@ -1172,7 +1350,7 @@ def advertise_state():
             "price_per_user_usd": ADVERTISE_PRICE_PER_USER, "cost_usd": cost,
             "slots": slots, "reward_per_user_usd": ADVERTISE_TASK_REWARD,
             "commission_per_user_usd": round(ADVERTISE_PRICE_PER_USER - ADVERTISE_TASK_REWARD, 2),
-            "pay_address": ADVERTISE_BSC, "pay_network": "USDT BSC (BEP20) only",
+            "pay_address": payment_detail("advertise_bsc"), "pay_network": "USDT BSC (BEP20) only",
             "override": override}
 
 
@@ -1308,6 +1486,7 @@ class handler(BaseHTTPRequestHandler):
             return self._json({
                 "id": uid, "username": user["username"], "first_name": user["first_name"],
                 "is_admin": uid in ADMIN_IDS, "is_tester": uid in tester_ids(),
+                "restricted": is_restricted(user),
                 "desk_open": desk_open(), "support_hours": SUPPORT_HOURS,
                 "balance_usd": wallet_balance(uid), "bot_username": BOT_USERNAME,
                 "trust": trust_profile(uid)})
@@ -1363,7 +1542,8 @@ class handler(BaseHTTPRequestHandler):
                              "ORDER BY created_at DESC LIMIT 10", (uid,))
             return self._json(st)
         if path == "/api/terms":
-            return self._json({"terms": TERMS, "privacy": PRIVACY})
+            return self._json({"terms": plain_text(editable_text("terms")),
+                               "privacy": plain_text(editable_text("privacy"))})
         if path == "/api/admin/overview":
             if uid not in ADMIN_IDS:
                 return self._json({"error": "admin only"}, 403)
@@ -1382,10 +1562,24 @@ class handler(BaseHTTPRequestHandler):
                             "WHERE c.packet_id=? ORDER BY c.created_at", (p["id"],))
             packets.append(p)
         return {"desk_open": desk_open(), "testers": sorted(tester_ids()),
-                "pending_orders": q("SELECT * FROM orders WHERE status='pending_review' "
-                                    "ORDER BY created_at"),
-                "awaiting_orders": q("SELECT * FROM orders WHERE status='awaiting_deposit' "
-                                     "ORDER BY created_at"),
+                "pending_orders": [dict(o, has_proof_image=bool(o["has_proof_image"]))
+                                   for o in q(
+                                       "SELECT id,user_id,symbol,amount,price_usd,"
+                                       "total_usd,total_kes,payout_method,payout_detail,"
+                                       "proof,status,created_at,decided_at,direction,"
+                                       "(proof_image_b64<>'') AS has_proof_image "
+                                       "FROM orders WHERE status='pending_review' "
+                                       "ORDER BY created_at")],
+                "awaiting_orders": [dict(o, has_proof_image=bool(o["has_proof_image"]))
+                                    for o in q(
+                                        "SELECT id,user_id,symbol,amount,price_usd,"
+                                        "total_usd,total_kes,payout_method,payout_detail,"
+                                        "proof,status,created_at,decided_at,direction,"
+                                        "(proof_image_b64<>'') AS has_proof_image "
+                                        "FROM orders WHERE status='awaiting_deposit' "
+                                        "ORDER BY created_at")],
+                "editable_texts": editable_texts_public(),
+                "payment_details": payment_details_public(),
                 "pending_withdrawals": q("SELECT * FROM withdrawals "
                                          "WHERE status='pending' ORDER BY created_at"),
                 "ledger": {"paid_count": paid["c"], "paid_usd": paid["usd"],
@@ -1403,8 +1597,10 @@ class handler(BaseHTTPRequestHandler):
                                  "WHERE status='pending_review' ORDER BY created_at"),
                 "tasks": q("SELECT * FROM tasks ORDER BY id DESC LIMIT 30"),
                 "users_trust": [{"id": r["id"], "username": r["username"],
-                                 "banned": r["banned"], **trust_profile(r["id"])}
-                                for r in q("SELECT id,username,banned FROM users "
+                                 "banned": r["banned"],
+                                 "restricted": bool(r.get("restricted")),
+                                 **trust_profile(r["id"])}
+                                for r in q("SELECT id,username,banned,restricted FROM users "
                                            "ORDER BY joined_at DESC LIMIT 50")],
                 "queued_actions": q1("SELECT COUNT(*) c FROM admin_actions "
                                      "WHERE status='pending'")["c"],
@@ -1418,10 +1614,11 @@ class handler(BaseHTTPRequestHandler):
                                    "FROM orders ORDER BY created_at DESC LIMIT 100")],
                 "users": [{"id": r["id"], "username": r["username"],
                            "first_name": r["first_name"], "banned": r["banned"],
+                           "restricted": bool(r.get("restricted")),
                            "joined_at": r["joined_at"],
                            "is_tester": r["id"] in tester_ids(),
                            **trust_profile(r["id"])}
-                          for r in q("SELECT id,username,first_name,banned,joined_at "
+                          for r in q("SELECT id,username,first_name,banned,restricted,joined_at "
                                      "FROM users ORDER BY joined_at DESC LIMIT 200")],
                 "support_messages": q(
                     "SELECT * FROM support_messages "
@@ -1472,6 +1669,10 @@ class handler(BaseHTTPRequestHandler):
             if uid not in ADMIN_IDS:
                 return self._json({"error": "admin only"}, 403)
             return self._admin_post(path, data, user)
+        if is_restricted(user) and (path in ("/api/quote", "/api/orders",
+                "/api/withdraw") or path.startswith("/api/buy/")
+                or path.startswith("/api/escrow/")):
+            return self._json({"error": RESTRICTED_MSG, "restricted": True}, 403)
         self._gate(user)
         if path == "/api/quote":
             t, amount, qq = self._validated_quote(data)
@@ -1545,9 +1746,9 @@ class handler(BaseHTTPRequestHandler):
                 db.execute("UPDATE buy_liquidity SET cap_amount=cap_amount+? WHERE symbol=?",
                            (amount, t["symbol"]))
                 raise
-            pay_info = (f"Pay KSh {qq['total_kes']:,.2f} via M-Pesa to {BUY_MPESA}"
+            pay_info = (f"Pay KSh {qq['total_kes']:,.2f} via M-Pesa to {payment_detail('buy_mpesa')}"
                         if method == "mpesa" else
-                        f"Pay ${qq['total_usd']:,.2f} USDT (BSC / BEP20) to {BUY_BSC}")
+                        f"Pay ${qq['total_usd']:,.2f} USDT (BSC / BEP20) to {payment_detail('buy_bsc')}")
             queue("buy_order_notify", {"order_id": oid, "amount": amount,
                                        "symbol": t["symbol"],
                                        "total_kes": qq["total_kes"],
@@ -1559,7 +1760,7 @@ class handler(BaseHTTPRequestHandler):
                                "display": qq["display"], "amount": amount,
                                "symbol": t["symbol"], "pay_method": method,
                                "pay_info": pay_info,
-                               "pay_copy": BUY_MPESA if method == "mpesa" else BUY_BSC,
+                               "pay_copy": payment_detail("buy_mpesa") if method == "mpesa" else payment_detail("buy_bsc"),
                                "receive_detail": detail,
                                "expiry_minutes": ORDER_EXPIRY_MIN})
         if path == "/api/orders/proof":
@@ -1796,7 +1997,7 @@ class handler(BaseHTTPRequestHandler):
             raise ValueError("Link must be a full https:// link (group, X, Instagram, Facebook…).")
         if not proof:
             raise ValueError(f"Pay ${st['cost_usd']:,.2f} USDT BSC (BEP20) to "
-                             f"{ADVERTISE_BSC} and enter the tx hash.")
+                             f"{payment_detail('advertise_bsc')} and enter the tx hash.")
         shot, mime = validate_image_b64(data.get("screenshot_b64", ""),
                                         "Payment screenshot")
         _, _, last = db.execute(
@@ -1845,6 +2046,31 @@ class handler(BaseHTTPRequestHandler):
             t = set_token_status(data.get("symbol", ""), action)
             return self._json({"ok": True, "token": token_public(t),
                                "tokens": [token_public(x) for x in all_tokens()]})
+        if path == "/api/admin/tokens/edit":
+            t = update_token(data)
+            return self._json({"ok": True, "token": token_public(t),
+                               "tokens": [token_public(x) for x in all_tokens()]})
+        if path == "/api/admin/texts":
+            texts = save_editable_text(str(data.get("key", "")),
+                                       data.get("value"),
+                                       reset=bool(data.get("reset")))
+            return self._json({"ok": True, "editable_texts": texts})
+        if path == "/api/admin/payment-details":
+            return self._json({"ok": True,
+                               "payment_details": save_payment_details(data)})
+        if path == "/api/admin/restrict":
+            ensure_schema()
+            target = int(data.get("user_id") or 0)
+            if target <= 0:
+                raise ValueError("Enter the Telegram user ID first.")
+            if target in ADMIN_IDS:
+                raise ValueError("Admin cannot be restricted.")
+            if not q1("SELECT id FROM users WHERE id=?", (target,)):
+                raise ValueError("User not found — they must /start the bot first.")
+            queue("restrict", {"admin_id": uid, "user_id": target,
+                               "restrict": bool(data.get("restrict"))})
+            return self._json({"ok": True, "queued": True, "user_id": target,
+                               "restricted": bool(data.get("restrict"))})
         if path == "/api/admin/rates":
             sym = str(data.get("symbol", "")).upper()
             _t = get_token(sym)
