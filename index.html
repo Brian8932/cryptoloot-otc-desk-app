@@ -30,7 +30,13 @@ label{font-size:13px;color:var(--muted);display:block;margin-bottom:5px}
 .big{font-size:30px;font-weight:800}
 .rate{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--line);font-size:14px}
 .rate:last-child{border-bottom:0}
-.rate .price{text-align:right;overflow-wrap:anywhere}
+.rate .price{text-align:right;overflow-wrap:anywhere;min-width:0}
+/* Two-line rate rows: line 1 icon+symbol+name, line 2 price full-width
+   below — long price text can never overlap the symbol/name (320px safe). */
+.rate-col{flex-direction:column;align-items:stretch;gap:3px}
+.rate-col .rate-top{display:flex;align-items:center;gap:10px;min-width:0}
+.rate-col .rate-name{min-width:0;overflow-wrap:anywhere}
+.rate-col .price{text-align:left;padding-left:38px;overflow-wrap:anywhere;min-width:0}
 .coin{width:28px;height:28px;flex:0 0 28px;border-radius:50%;display:inline-flex;align-items:center;
 justify-content:center;font-size:11px;font-weight:800;letter-spacing:.2px;overflow:hidden}
 .coin img{width:28px;height:28px;border-radius:50%;display:block}
@@ -100,7 +106,7 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
     </div>
     <div class="row">
       <button class="btn" onclick="showSell()">💰 Sell to Desk</button>
-      <button class="btn2" onclick="toast('🛒 Buy from Desk\\n\\n🔜 Prices coming soon. For now the desk buys from you — tap Sell to Desk.')">🛒 Buy from Desk<br><span class="small">Coming soon</span></button>
+      <button class="btn2" onclick="go('buy')">🛒 Buy from Desk<br><span class="small">In-stock assets · prices + stock</span></button>
     </div>
     <div class="card" style="margin-top:12px">
       <h3>🧧 Red Packet</h3>
@@ -146,6 +152,37 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
       </div>
     </div>
     <div class="card hidden" id="orderBox"></div>
+    <button class="btn2" onclick="go('home')">⬅️ Back</button>
+  </section>
+
+  <!-- BUY -->
+  <section class="tab" id="tab-buy">
+    <h2>🛒 Buy from Desk</h2>
+    <div class="card"><h3>📊 We Sell At <span class="small" id="buySpreadNote"></span></h3>
+      <div id="buyRates">Loading…</div>
+      <p class="small" style="margin-top:8px">Out-of-stock assets open when Admin adds stock. Stock is reserved when you create a buy order.</p></div>
+    <div class="card" id="buyForm">
+      <div class="sell-asset-head"><span id="buyIcon"></span><label>Asset</label>
+      <span class="muted" id="buyIconName"></span></div>
+      <select id="buySymbol" onchange="updateBuyIcon()"></select>
+      <label>Amount</label><input id="buyAmount" type="number" inputmode="decimal" placeholder="e.g. 500">
+      <button class="btn2" onclick="getBuyQuote()">Get quote</button>
+      <div id="buyQuoteBox" style="margin-top:12px"></div>
+      <div id="buyPayBox" class="hidden" style="margin-top:12px">
+        <label>Pay via</label>
+        <select id="buyPayMethod">
+          <option value="mpesa">📱 M-Pesa (KSh)</option>
+          <option value="usdt">💲 USDT BSC / BEP20 (USD)</option>
+        </select>
+        <label>Receive asset to (wallet / UID / address + network)</label>
+        <input id="buyReceiveDetail" placeholder="Your wallet address / exchange UID">
+        <label style="display:flex;gap:8px;align-items:flex-start">
+          <input type="checkbox" id="buyAgree" style="width:auto;margin-top:2px">
+          <span>I agree to the Terms &amp; Conditions</span></label>
+        <button class="btn" onclick="createBuyOrder()">✅ Create buy order</button>
+      </div>
+    </div>
+    <div class="card hidden" id="buyOrderBox"></div>
     <button class="btn2" onclick="go('home')">⬅️ Back</button>
   </section>
 
@@ -314,6 +351,7 @@ function go(tab){
   $('tab-'+tab).classList.add('active');
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active', b.dataset.tab===tab));
   window.scrollTo(0,0);
+  if (tab==='buy') loadBuy();
   if (tab==='orders') loadOrders();
   if (tab==='escrow') loadEscrow();
   if (tab==='referrals') loadReferrals();
@@ -357,14 +395,84 @@ async function start(){
 async function loadRates(){
   const d = await api('/api/rates'); rates = d.tokens;
   $('rates').innerHTML = rates.map(t =>
-    `<div class="rate"><span class="rate-left">${coinIcon(t.symbol)}<span><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span></span>
+    `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span></span>
      <span class="price">${t.category==='soon' ? '🔜 coming soon' : esc(t.price_display)}</span></div>`).join('');
   $('ratesNote').textContent = `Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
   $('sellSymbol').innerHTML = rates.filter(t=>t.category!=='soon')
-    .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_display)}</option>`).join('');
+    .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_short || t.price_display)}</option>`).join('');
   updateSellIcon();
 }
 function showSell(){ go('sell'); }
+let buyAssets = [];
+function updateBuyIcon(){
+  const t = buyAssets.find(r => r.symbol === $('buySymbol').value);
+  $('buyIcon').innerHTML = t ? coinIcon(t.symbol) : '';
+  $('buyIconName').textContent = t ? t.name + ' · stock ' + t.liquidity : '';
+}
+async function loadBuy(){
+  const d = await api('/api/buy').catch(e=>({error:e.message}));
+  if (d.error) return $('buyRates').textContent = d.error;
+  buyAssets = d.assets;
+  $('buySpreadNote').textContent = '(desk price + ' + d.spread_pct + '% spread)';
+  $('buyRates').innerHTML = buyAssets.map(t =>
+    `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span></span>
+     <span class="price">${t.in_stock ? esc(t.buy_price_display) + ' · stock ' + t.liquidity : '🔜 Coming soon / out of stock'}</span></div>`).join('');
+  const inStock = buyAssets.filter(t=>t.in_stock);
+  $('buySymbol').innerHTML = inStock.length
+    ? inStock.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.buy_price_display)} · stock ${t.liquidity}</option>`).join('')
+    : '<option value="">🔜 No stock right now</option>';
+  updateBuyIcon();
+}
+async function getBuyQuote(){
+  try{
+    const q = await api('/api/buy/quote', {symbol:$('buySymbol').value, amount:parseFloat($('buyAmount').value)});
+    $('buyQuoteBox').innerHTML = `<div class="mono">You buy <b>${q.amount} ${esc(q.symbol)}</b> @ ${esc(q.display)}<br>
+      You pay <b>KSh ${q.total_kes.toFixed(2)}</b> on M-Pesa, or <b>$${q.total_usd.toFixed(2)}</b> USDT (BSC)<br>
+      <span class="small">Stock available: ${q.stock} ${esc(q.symbol)} · reserved when you create the order</span></div>`;
+    $('buyPayBox').classList.remove('hidden');
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function createBuyOrder(){
+  if (!$('buyAgree').checked) return toast('Please agree to the Terms first.');
+  try{
+    const o = await api('/api/buy/orders', {symbol:$('buySymbol').value,
+      amount:parseFloat($('buyAmount').value), pay_method:$('buyPayMethod').value,
+      receive_detail:$('buyReceiveDetail').value});
+    $('buyOrderBox').classList.remove('hidden');
+    window._buyProofImg = '';
+    $('buyOrderBox').innerHTML = `<h3>✅ Buy order ${esc(o.order_id)} created</h3>
+      <p class="muted">Price + stock locked for ${o.expiry_minutes} minutes. You buy
+      <b>${o.amount} ${esc(o.symbol)}</b> for <b>KSh ${o.total_kes.toFixed(2)} / $${o.total_usd.toFixed(2)}</b>,
+      received to <b>${esc(o.receive_detail)}</b>.</p>
+      <p style="margin:10px 0">${esc(o.pay_info)}</p>
+      <div class="row" style="margin-top:8px">
+        ${o.pay_copy ? `<button class="btn2" onclick="copyText('${esc(o.pay_copy)}','Pay detail copied')">📋 Copy pay detail</button>` : ''}
+        <button class="btn2" onclick="copyText('${esc(o.order_id)}','Reference copied')">📋 Copy reference</button>
+      </div>
+      <p style="margin:10px 0">Reference / memo: <b>${esc(o.order_id)}</b></p>
+      <label>Proof — M-Pesa code / tx hash</label>
+      <input id="buyProofText" placeholder="M-Pesa code or tx hash">
+      <label>…and/or upload payment screenshot (JPG/PNG)</label>
+      <input id="buyProofImg" type="file" accept="image/*" onchange="compressImage(this,'buyProofImgStatus',b=>window._buyProofImg=b)">
+      <p class="small" id="buyProofImgStatus"></p>
+      <button class="btn" onclick="submitBuyProof('${esc(o.order_id)}')">📥 Submit proof</button>
+      <button class="btn2" style="margin-top:8px" onclick="cancelBuyOrder('${esc(o.order_id)}')">❌ Cancel buy order</button>`;
+    $('buyOrderBox').scrollIntoView({behavior:'smooth'});
+    loadBuy();
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function submitBuyProof(oid){
+  try{ await api('/api/orders/proof', {order_id:oid, proof:$('buyProofText').value,
+      image_b64: window._buyProofImg || ''});
+    toast('📥 Proof received — Admin verifies payment, then sends your asset.'); go('orders');
+  }catch(e){ toast('❌ '+e.message); }
+}
+async function cancelBuyOrder(oid){
+  try{ await api('/api/orders/cancel', {order_id:oid});
+    toast('🚫 Buy order '+oid+' cancelled. Do not pay anything. Stock released.');
+    $('buyOrderBox').classList.add('hidden'); loadBuy();
+  }catch(e){ toast('❌ '+e.message); }
+}
 async function getQuote(){
   try{
     const q = await api('/api/quote', {symbol:$('sellSymbol').value, amount:parseFloat($('sellAmount').value)});
@@ -422,7 +530,7 @@ async function claimRP(){
 async function loadOrders(){
   const d = await api('/api/orders').catch(e=>({orders:[],error:e.message}));
   $('ordersList').innerHTML = d.orders.length ? d.orders.map(o =>
-    `<div class="rate"><span><b>${esc(o.id)}</b> · ${o.amount} ${esc(o.symbol)}</span>
+    `<div class="rate"><span>${o.direction==='buy'?'🛒':'💰'} <b>${esc(o.id)}</b> · ${o.amount} ${esc(o.symbol)}</span>
      <span>KSh ${Number(o.total_kes).toFixed(2)} · ${esc(o.status)}</span></div>`).join('')
     : '<span class="muted">No orders yet. Tap Sell to Desk on Home.</span>';
   const t = await api('/api/terms').catch(()=>({terms:''}));
@@ -661,9 +769,9 @@ async function withdraw(){
 async function loadAdmin(){
   const d = await api('/api/admin/overview').catch(e=>({error:e.message}));
   if (d.error) return $('adminBody').textContent = d.error;
-  const orders = d.pending_orders.map(o => `<div class="rate"><span><b>${esc(o.id)}</b>
+  const orders = d.pending_orders.map(o => `<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b>
     ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br>
-    <span class="small">${esc(o.payout_method)} → ${esc(o.payout_detail)}<br>Proof: ${esc(o.proof)}</span></span></div>
+    <span class="small">${o.direction==='buy' ? 'paid via '+esc(o.payout_method)+' · send asset to '+esc(o.payout_detail) : esc(o.payout_method)+' → '+esc(o.payout_detail)}<br>Proof: ${esc(o.proof)}</span></span></div>
     <div class="row" style="margin-bottom:8px">
       <button class="btn-green" onclick="adminOrder('${esc(o.id)}','paid')">✅ Paid</button>
       <button class="btn-red" onclick="adminOrder('${esc(o.id)}','rejected')">❌ Reject</button></div>`).join('');
@@ -690,10 +798,13 @@ async function loadAdmin(){
     <div class="row"><input id="admKes" type="number" placeholder="KSh each">
       <input id="admUsd" type="number" placeholder="USD each"></div>
     <button class="btn2" onclick="adminRate()">Save rate</button>
-    <h3 style="margin-top:14px">🛒 Buy liquidity cap (for Buy launch)</h3>
-    <div class="row"><input id="liqCap" type="number" placeholder="Max amount you hold">
-      <input id="liqPrice" type="number" placeholder="Buy price USD"></div>
-    <button class="btn2" onclick="adminLiquidity()">Save cap for selected asset</button>
+    <h3 style="margin-top:14px">🛒 Buy from Desk — spread & stock</h3>
+    <p class="small">Sell price = desk buy price + spread. Stock reserved on buy order, restored on cancel/reject, decremented when paid.</p>
+    <div class="row"><input id="buySpread" type="number" placeholder="Spread %" value="${d.buy_spread_pct ?? 25}">
+      <button class="btn2" onclick="adminBuySpread()">Save spread %</button></div>
+    <div class="row"><input id="liqCap" type="number" placeholder="Stock amount you hold">
+      <button class="btn2" onclick="adminLiquidity()">Save stock for selected asset</button></div>
+    ${(d.buy_liquidity||[]).map(l=>`<div class="rate"><span>${esc(l.symbol)}</span><span>stock ${l.cap_amount}</span></div>`).join('')}
     <h3 style="margin-top:14px">🤝 Escrow control</h3>
     ${d.escrow ? `<p class="muted">${esc(d.escrow.id)} · ${esc(d.escrow.item)} ·
       price $${Number(d.escrow.amount_usd).toFixed(2)} · fee $${Number(d.escrow.fee_usd).toFixed(2)} ·
@@ -757,7 +868,11 @@ async function adminRate(){ const body={symbol:$('admSymbol').value};
   await api('/api/admin/rates',body); toast('✅ Rate saved'); loadRates(); }
 async function adminLiquidity(){ await api('/api/admin/buy-liquidity',
   {symbol:$('admSymbol').value,cap_amount:parseFloat($('liqCap').value||0),
-   buy_price_usd:parseFloat($('liqPrice').value||0)}); toast('✅ Liquidity cap saved'); }
+   buy_price_usd:0}); toast('✅ Buy stock saved'); loadAdmin(); loadBuy(); }
+async function adminBuySpread(){ try{ const r=await api('/api/admin/buy-spread',
+  {spread_pct:parseFloat($('buySpread').value)});
+  toast('✅ Buy spread = '+r.buy_spread_pct+'%'); loadAdmin(); loadBuy();
+ }catch(e){ toast('❌ '+e.message); } }
 async function adminEscrow(id,action){ await api('/api/admin/escrow/decide',{escrow_id:id,action});
   toast('Escrow '+id+' → '+action); loadAdmin(); }
 async function adminAd(id,approve){ await api('/api/admin/advertise/decide',{ad_id:id,approve});
