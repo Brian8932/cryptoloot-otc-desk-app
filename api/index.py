@@ -48,7 +48,7 @@ IMAGE_MAX_BYTES = 500 * 1024
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
-1b. 🛒 Buy from Desk: buy prices are the desk buy price plus a spread (default 25%, shown in the app before you order) — e.g. desk buys SDA at KSh 2.3, desk sells SDA at KSh 2.875. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
+1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Pricing: unlisted tokens (SDA, RUBI, VERY, ITLG, MEC, ATOK) sell at the desk buy price plus a spread (default 25%) — e.g. desk buys SDA at KSh 2.3, desk sells SDA at KSh 2.875. Market tokens PI/WLD: the desk buys at live market −5% and sells at live market +5%. SLC is priced from the live market: the desk pays KSh 105 per $1 worth when buying and sells at live market +5%. Exchange USDT (Binance/OKX/Bybit/Gate/MEXC) and Airtm/Silencio USDC sell at the live USD→KES market rate, never above market (desk buy tiers are shown in Rates). Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
 2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Market-priced assets (PI, WLD, SLC) and ATOK especially. Conversion: $1 = KSh __USD_KES__. SLC is priced from the live SLC/USDT market price and the desk pays KSh 105 per $1 worth of SLC (e.g. SLC worth $2 pays KSh 210). Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
@@ -68,6 +68,17 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 """
 
 TERMS = TERMS.replace("__USD_KES__", f"{USD_KES:g}")
+
+PRIVACY = """🔒 CryptoLoot OTC Desk — Privacy Policy
+
+What we collect: your Telegram ID and username, your orders and escrows, payout/receiving details you submit (M-Pesa number, Binance UID, wallet address), proof screenshots / tx hashes, support messages, and referral/task/red-packet records.
+How we use it: only to process your trades, escrows, withdrawals and rewards, verify payments, prevent fraud/abuse, and answer support. We never ask for PIN, OTP, password or seed phrase.
+Sharing: your data is not sold. Order details are visible only to Admin; other users never see your orders or payout details. We use Telegram, our hosting and database providers only to run the bot/app.
+Retention: trade and support records are kept while the desk operates, for accounting, dispute and fraud-prevention purposes. You may ask Admin to delete your support messages; completed trade records may be kept where needed for accounting/disputes.
+Contact: message Support in the app (Wallet page) or the bot — Admin replies in the bot DM.
+
+© 2027 CryptoLoot OTC Desk. All rights reserved."""
+
 
 # ---------------- Turso client ----------------
 def _arg(v):
@@ -596,30 +607,120 @@ def price_short(tok):
     return price_display(tok)
 
 
+# Sell-side pricing classes (2026-12-30 correction):
+# - unlisted (SDA/RUBI/VERY/ITLG/MEC/ATOK): desk buy price + spread (25%)
+# - market (PI/WLD/SLC): desk sells at live market +5% (buys market -5%;
+#   SLC buy side keeps KSh105 per $1 worth as set by Admin)
+# - fx (exchange USDT, Airtm/Silencio USDC): desk sells at the live
+#   USD->KES market rate, never above market; buy tiers unchanged.
+UNLISTED_SYMBOLS = {"SDA", "RUBI", "VERY", "ITLG", "MEC", "ATOK"}
+MARKET_SYMBOLS = {"PI", "WLD", "SLC"}
+FX_SYMBOLS = {"AIRTM-USDC", "SLC-USDC"}
+_fx_cache = {}
+
+
+def _tok(tok, key, default=None):
+    try:
+        v = tok[key]
+    except Exception:
+        v = None
+    return default if v is None else v
+
+
+def fx_usd_kes():
+    """Live USD->KES market rate (open.er-api.com), cached 1h.
+
+    Falls back to the last cached rate, then the desk conversion USD_KES.
+    """
+    now = time.time()
+    hit = _fx_cache.get("USD_KES")
+    if hit and now - hit[0] < 3600:
+        return hit[1]
+    try:
+        req = urllib.request.Request(
+            "https://open.er-api.com/v6/latest/USD",
+            headers={"User-Agent": "CLOTD/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read())
+        fx = float((data.get("rates") or {})["KES"])
+        if 50 < fx < 300:
+            _fx_cache["USD_KES"] = (now, fx)
+            return fx
+    except Exception as e:
+        print("FX rate error", e)
+    return hit[1] if hit else USD_KES
+
+
+def sell_pricing_kind(tok):
+    sym = str(_tok(tok, "symbol", "") or "").upper()
+    if sym in MARKET_SYMBOLS or _tok(tok, "pricing") == "market":
+        return "market"
+    if sym in FX_SYMBOLS or _tok(tok, "category") == "exchange" \
+            or _tok(tok, "pricing") == "tiered_kes":
+        return "fx"
+    return "unlisted"
+
+
+def _market_usd(tok):
+    if str(_tok(tok, "symbol", "")).upper() == "SLC":
+        return slc_market_price_usd()
+    mid = _tok(tok, "market_id")
+    return market_price_usd(mid) if mid else None
+
+
+def _market_pct(tok):
+    try:
+        return float(_tok(tok, "discount_pct", 0) or 5)
+    except Exception:
+        return 5.0
+
+
 def buy_unit_price_usd(tok):
-    q = quote(tok, max(float(tok.get("min_amount") or 0), 1))
+    """USD price the desk SELLS one unit at (Buy-from-Desk quote only)."""
+    kind = sell_pricing_kind(tok)
+    if kind == "fx":
+        return 1.0  # 1 USDT/USDC = $1; KSh total uses live FX rate
+    if kind == "market":
+        m = _market_usd(tok)
+        return None if m is None else m * (1 + _market_pct(tok) / 100.0)
+    q = quote(tok, max(float(_tok(tok, "min_amount", 0) or 0), 1))
     if q is None:
         return None
     return q["price_usd"] * (1 + buy_spread_pct() / 100.0)
 
 
 def buy_price_display(tok):
+    kind = sell_pricing_kind(tok)
+    if kind == "fx":
+        return (f"KSh {_trim_num(fx_usd_kes(), 2)} per $1 "
+                f"(live USD/KES market rate)")
     unit = buy_unit_price_usd(tok)
     if unit is None:
         return "rate updating"
-    return f"KSh {_trim_num(unit * USD_KES)} (≈{fmt_usd_equiv(unit * USD_KES)}) each"
+    if kind == "market":
+        return (f"{fmt_price(unit)} (\u2248KSh {_trim_num(unit * USD_KES)}) "
+                f"each \u00b7 market +{_market_pct(tok):g}%")
+    return f"KSh {_trim_num(unit * USD_KES)} (\u2248{fmt_usd_equiv(unit * USD_KES)}) each"
 
 
 def buy_quote(tok, amount):
-    q = quote(tok, amount)
-    if q is None:
+    kind = sell_pricing_kind(tok)
+    if kind == "fx":
+        fx = fx_usd_kes()
+        return {"price_usd": 1.0, "total_usd": float(amount),
+                "total_kes": float(amount) * fx,
+                "display": buy_price_display(tok), "spread_pct": 0,
+                "pricing_kind": kind, "fx_usd_kes": fx}
+    unit = buy_unit_price_usd(tok)
+    if unit is None:
         return None
-    mult = 1 + buy_spread_pct() / 100.0
-    return {"price_usd": q["price_usd"] * mult,
-            "total_usd": q["total_usd"] * mult,
-            "total_kes": q["total_kes"] * mult,
+    total_usd = float(amount) * unit
+    return {"price_usd": unit, "total_usd": total_usd,
+            "total_kes": total_usd * USD_KES,
             "display": buy_price_display(tok),
-            "spread_pct": buy_spread_pct()}
+            "spread_pct": buy_spread_pct() if kind == "unlisted"
+            else _market_pct(tok),
+            "pricing_kind": kind}
 
 
 def buy_liquidity_map():
@@ -637,8 +738,8 @@ def buy_asset_public(t, liq=None):
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
             "liquidity": stock, "in_stock": in_stock,
             "stock_status": "in_stock" if in_stock else "out_of_stock",
-            "buy_price_display": buy_price_display(t) if in_stock else "🔜 Coming soon / out of stock",
-            "buy_price_usd": buy_unit_price_usd(t) if in_stock else None,
+            "buy_price_display": None if in_stock else "🔜 Coming soon / out of stock",
+            "buy_price_usd": None,  # sell price shown in buy quote only
             "min_amount": t["min_amount"], "max_amount": t["max_amount"]}
 
 
@@ -710,8 +811,6 @@ def token_public(t, liq=None, counts=None):
     stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
             "price_display": price_display(t), "price_short": price_short(t),
-            "sell_price_display": (buy_price_display(t)
-                                   if t["category"] != "soon" else None),
             "liquidity": stock, "in_stock": stock > 0 and t["category"] != "soon",
             "change_24h_pct": market_change_24h(t),
             "completed_orders": (counts or {}).get(t["symbol"], 0),
@@ -986,7 +1085,7 @@ class handler(BaseHTTPRequestHandler):
                              "ORDER BY created_at DESC LIMIT 10", (uid,))
             return self._json(st)
         if path == "/api/terms":
-            return self._json({"terms": TERMS})
+            return self._json({"terms": TERMS, "privacy": PRIVACY})
         if path == "/api/admin/overview":
             if uid not in ADMIN_IDS:
                 return self._json({"error": "admin only"}, 403)
