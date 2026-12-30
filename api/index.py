@@ -196,6 +196,11 @@ def ensure_schema():
         "buy_price_usd REAL DEFAULT 0, updated_at INTEGER)",
         "ALTER TABLE tokens ADD COLUMN token_type TEXT DEFAULT ''",
         "ALTER TABLE tokens ADD COLUMN status TEXT DEFAULT ''",
+        "CREATE TABLE IF NOT EXISTS support_messages("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT,"
+        "first_name TEXT, message TEXT, source TEXT DEFAULT 'app',"
+        "status TEXT DEFAULT 'open', reply_text TEXT DEFAULT '',"
+        "created_at INTEGER, replied_at INTEGER)",
     ):
         try:
             db.execute(ddl)
@@ -212,6 +217,42 @@ def ensure_schema():
     except Exception:
         pass
     _schema_done = True
+
+
+def admin_stats():
+    ensure_schema()
+    now = int(time.time())
+    day_start = now - ((now + 3 * 3600) % 86400)  # midnight EAT
+    esc_fees = q1("SELECT COALESCE(SUM(fee_usd),0) s FROM escrows "
+                  "WHERE status='released'")["s"]
+    wd_fees = q1("SELECT COALESCE(SUM(fee_usd),0) s FROM withdrawals "
+                 "WHERE status='paid'")["s"]
+    ad_comm = q1("SELECT COALESCE(SUM(cost_usd),0)/2 s FROM advertisements "
+                 "WHERE status='task_live'")["s"]
+    buy_paid = q1("SELECT COALESCE(SUM(total_usd),0) s FROM orders "
+                  "WHERE status='paid' AND direction='buy'")["s"]
+    spread = buy_spread_pct()
+    spread_est = buy_paid * spread / (100 + spread) if spread else 0
+    e = active_escrow()
+    return {
+        "users": q1("SELECT COUNT(*) c FROM users")["c"],
+        "orders_today": q1("SELECT COUNT(*) c FROM orders WHERE created_at>=?",
+                           (day_start,))["c"],
+        "orders_pending": q1("SELECT COUNT(*) c FROM orders "
+                             "WHERE status='pending_review'")["c"],
+        "orders_awaiting": q1("SELECT COUNT(*) c FROM orders "
+                              "WHERE status='awaiting_deposit'")["c"],
+        "withdrawals_pending": q1("SELECT COUNT(*) c FROM withdrawals "
+                                  "WHERE status='pending'")["c"],
+        "support_open": q1("SELECT COUNT(*) c FROM support_messages "
+                           "WHERE status='open'")["c"],
+        "escrow_status": e["status"] if e else None,
+        "revenue": {"escrow_fees_usd": round(esc_fees, 4),
+                    "withdrawal_fees_usd": round(wd_fees, 4),
+                    "advertise_commission_usd": round(ad_comm, 4),
+                    "buy_spread_est_usd": round(spread_est, 4),
+                    "total_est_usd": round(esc_fees + wd_fees + ad_comm
+                                           + spread_est, 4)}}
 
 
 def setting(key, default=None):
@@ -1345,6 +1386,8 @@ class handler(BaseHTTPRequestHandler):
                                     "ORDER BY created_at"),
                 "awaiting_orders": q("SELECT * FROM orders WHERE status='awaiting_deposit' "
                                      "ORDER BY created_at"),
+                "pending_withdrawals": q("SELECT * FROM withdrawals "
+                                         "WHERE status='pending' ORDER BY created_at"),
                 "ledger": {"paid_count": paid["c"], "paid_usd": paid["usd"],
                            "paid_kes": paid["kes"],
                            "users": q1("SELECT COUNT(*) c FROM users")["c"]},
@@ -1364,7 +1407,29 @@ class handler(BaseHTTPRequestHandler):
                                 for r in q("SELECT id,username,banned FROM users "
                                            "ORDER BY joined_at DESC LIMIT 50")],
                 "queued_actions": q1("SELECT COUNT(*) c FROM admin_actions "
-                                     "WHERE status='pending'")["c"]}
+                                     "WHERE status='pending'")["c"],
+                "stats": admin_stats(),
+                "orders_all": [dict(o, has_proof_image=bool(o["has_proof_image"]))
+                               for o in q(
+                                   "SELECT id,user_id,symbol,amount,price_usd,"
+                                   "total_usd,total_kes,payout_method,payout_detail,"
+                                   "proof,status,created_at,decided_at,direction,"
+                                   "(proof_image_b64<>'') AS has_proof_image "
+                                   "FROM orders ORDER BY created_at DESC LIMIT 100")],
+                "users": [{"id": r["id"], "username": r["username"],
+                           "first_name": r["first_name"], "banned": r["banned"],
+                           "joined_at": r["joined_at"],
+                           "is_tester": r["id"] in tester_ids(),
+                           **trust_profile(r["id"])}
+                          for r in q("SELECT id,username,first_name,banned,joined_at "
+                                     "FROM users ORDER BY joined_at DESC LIMIT 200")],
+                "support_messages": q(
+                    "SELECT * FROM support_messages "
+                    "ORDER BY (status='open') DESC, created_at DESC LIMIT 50"),
+                "escrows_recent": q(
+                    "SELECT id,buyer_id,seller_id,item,amount_usd,fee_usd,method,"
+                    "status,created_at FROM escrows "
+                    "ORDER BY created_at DESC LIMIT 20")}
 
     def _gate(self, user):
         if not desk_open() and not can_use_closed(user["id"]):
@@ -1569,6 +1634,12 @@ class handler(BaseHTTPRequestHandler):
             text = str(data.get("message", "")).strip()
             if not text:
                 raise ValueError("Type a message first.")
+            ensure_schema()
+            db.execute("INSERT INTO support_messages(user_id,username,first_name,"
+                       "message,source,status,created_at) "
+                       "VALUES(?,?,?,?,?,'open',?)",
+                       (uid, user["username"] or "", user["first_name"] or "",
+                        text[:2000], "app", int(time.time())))
             queue("support_notify", {"user_id": uid, "username": user["username"],
                                      "first_name": user["first_name"], "message": text[:1000]})
             return self._json({"ok": True, "queued": True})
@@ -1779,6 +1850,11 @@ class handler(BaseHTTPRequestHandler):
             _t = get_token(sym)
             if not _t:
                 raise ValueError("Unknown asset.")
+            for _k in ("price_kes", "price_usd"):
+                if data.get(_k) is not None and not float(data[_k]) > 0:
+                    raise ValueError("Rate must be above 0.")
+            if data.get("price_kes") is not None and data.get("price_usd") is not None:
+                raise ValueError("Send ONE rate only (KSh or USD).")
             if data.get("price_kes") is not None:
                 if token_type(_t) == "exchange":
                     db.execute("UPDATE tokens SET price_kes=?, tiers=?, "
@@ -1819,13 +1895,18 @@ class handler(BaseHTTPRequestHandler):
             target = int(data.get("user_id") or 0)
             if not target:
                 raise ValueError("Enter a user ID.")
+            if not int(float(data.get("delta") or 0)):
+                raise ValueError("Enter trust points (+/-), not 0.")
             record_activity(target, "admin_adjust",
                             int(float(data.get("delta") or 0)), 0,
                             f"{int(time.time())}-{uid}")
             return self._json({"ok": True, "user_id": target,
                                "trust": trust_profile(target)})
         if path == "/api/admin/buy-spread":
-            pct = float(data.get("spread_pct"))
+            try:
+                pct = float(data.get("spread_pct"))
+            except (TypeError, ValueError):
+                raise ValueError("Enter the spread % first.")
             if not (0 <= pct <= 200):
                 raise ValueError("Spread must be 0–200%.")
             set_setting("buy_spread_pct", pct)
@@ -1834,11 +1915,17 @@ class handler(BaseHTTPRequestHandler):
             sym = str(data.get("symbol", "")).upper()
             if not get_token(sym):
                 raise ValueError("Unknown asset.")
+            try:
+                cap = float(data.get("cap_amount"))
+            except (TypeError, ValueError):
+                raise ValueError("Enter the stock amount (0 = out of stock).")
+            if cap < 0:
+                raise ValueError("Stock cannot be negative.")
             db.execute("INSERT INTO buy_liquidity(symbol,cap_amount,buy_price_usd,updated_at)"
                        " VALUES(?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET"
                        " cap_amount=excluded.cap_amount,"
                        " buy_price_usd=excluded.buy_price_usd, updated_at=excluded.updated_at",
-                       (sym, float(data.get("cap_amount") or 0),
+                       (sym, cap,
                         float(data.get("buy_price_usd") or 0), int(time.time())))
             return self._json({"ok": True})
         # Telegram-needing actions queue for the bot (no bot token in Vercel).
@@ -1879,11 +1966,55 @@ class handler(BaseHTTPRequestHandler):
             queue("broadcast", {"admin_id": uid, "message": text})
             return self._json({"ok": True, "queued": True})
         if path == "/api/admin/ban":
+            if int(data.get("user_id") or 0) <= 0:
+                raise ValueError("Enter the Telegram user ID first.")
             queue("ban", {"admin_id": uid, "user_id": int(data.get("user_id") or 0),
                           "ban": bool(data.get("ban"))})
             return self._json({"ok": True, "queued": True})
         if path == "/api/admin/testers":
+            if int(data.get("user_id") or 0) <= 0:
+                raise ValueError("Enter the Telegram user ID first.")
             queue("tester", {"admin_id": uid, "user_id": int(data.get("user_id") or 0),
                              "add": bool(data.get("add"))})
             return self._json({"ok": True, "queued": True})
+        if path == "/api/admin/orders/proof":
+            ensure_schema()
+            o = q1("SELECT proof,proof_image_b64,proof_image_mime FROM orders "
+                   "WHERE id=?", (str(data.get("order_id", "")),))
+            if not o:
+                raise ValueError("Order not found.")
+            return self._json({"ok": True, "proof": o["proof"],
+                               "image_b64": o["proof_image_b64"] or "",
+                               "image_mime": o["proof_image_mime"] or "image/jpeg"})
+        if path == "/api/admin/ads/proof":
+            ensure_schema()
+            a = q1("SELECT proof,screenshot_b64,screenshot_mime "
+                   "FROM advertisements WHERE id=?",
+                   (int(data.get("ad_id") or 0),))
+            if not a:
+                raise ValueError("Advert not found.")
+            return self._json({"ok": True, "proof": a["proof"],
+                               "image_b64": a["screenshot_b64"] or "",
+                               "image_mime": a["screenshot_mime"] or "image/jpeg"})
+        if path == "/api/admin/support/reply":
+            ensure_schema()
+            text = str(data.get("message", "")).strip()
+            if not text:
+                raise ValueError("Type the reply first.")
+            msg_id = int(data.get("message_id") or 0)
+            target = int(data.get("user_id") or 0)
+            if msg_id:
+                m = q1("SELECT * FROM support_messages WHERE id=?", (msg_id,))
+                if not m:
+                    raise ValueError("Support message not found.")
+                target = m["user_id"]
+            if target <= 0:
+                raise ValueError("No user to reply to.")
+            if msg_id:
+                db.execute("UPDATE support_messages SET status='replied',"
+                           "reply_text=?,replied_at=? WHERE id=?",
+                           (text[:2000], int(time.time()), msg_id))
+            queue("support_reply", {"admin_id": uid, "user_id": target,
+                                    "message": text[:2000]})
+            return self._json({"ok": True, "queued": True, "user_id": target})
         return self._json({"error": "not found"}, 404)
