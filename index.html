@@ -825,10 +825,12 @@ async function loadAdmin(){
   if (d.error) return $('adminBody').textContent = d.error;
   window._adminTokens = d.tokens || [];
   window._adminData = d;
-  const orders = d.pending_orders.map(o => `<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b>
-    ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br>
-    <span class="small">${o.direction==='buy' ? 'paid via '+esc(o.payout_method)+' · send asset to '+esc(o.payout_detail) : esc(o.payout_method)+' → '+esc(o.payout_detail)}<br>Proof: ${esc(o.proof)}</span></span></div>
+  const orders = d.pending_orders.map(o => `<div class="rate" style="flex-direction:column;align-items:stretch"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b>
+    ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)} / KSh ${Number(o.total_kes||0).toFixed(2)}<br>
+    <span class="small">user ${o.user_id} · ${o.direction==='buy' ? 'paid via '+esc(o.payout_method)+' · send asset to '+esc(o.payout_detail) : 'payout '+esc(o.payout_method)+' → '+esc(o.payout_detail)}<br>Proof: ${esc(o.proof||'—')}</span></span>
+    <div id="proof-${esc(o.id)}"></div>
     <div class="row" style="margin-bottom:8px">
+      ${o.has_proof_image?`<button class="btn2" onclick="adminProof('${esc(o.id)}')">📸 View proof</button>`:''}
       <button class="btn-green" onclick="adminOrder('${esc(o.id)}','paid')">✅ Paid</button>
       <button class="btn-red" onclick="adminOrder('${esc(o.id)}','rejected')">❌ Reject</button></div>`).join('');
   const packets = d.red_packets.map(p => `<div class="rate"><span>🧧 <b>${esc(p.code)}</b>
@@ -876,6 +878,28 @@ async function loadAdmin(){
       <input id="trustDelta" type="number" placeholder="Trust +/- points"></div>
     <button class="btn2" onclick="adminTrust()">🛡 Adjust trust</button>
     <div id="adminUsers" style="margin-top:8px"></div>
+    <h3 style="margin-top:14px">🏦 My addresses & UIDs</h3>
+    <p class="small">Escrow hold, Buy-from-Desk payment and Advertise payment details. Changes apply to new orders/escrows immediately. Token deposit addresses are edited per token below (✏️ Edit).</p>
+    ${[['escrow_mpesa','🤝 Escrow M-Pesa number'],['escrow_bsc','🤝 Escrow USDT BSC address'],
+       ['buy_mpesa','🛒 Buy payment M-Pesa number'],['buy_bsc','🛒 Buy payment USDT BSC address'],
+       ['advertise_bsc','📣 Advertise USDT BSC address']].map(([k,label])=>`
+      <label>${label}</label>
+      <div class="row"><input id="pay-${k}" value="${esc((d.payment_details||{})[k]||'')}">
+        <button class="btn2" style="flex:0 0 64px" data-copy="${esc((d.payment_details||{})[k]||'')}" onclick="copyText(this.dataset.copy,'Copied')">📋 Copy</button></div>`).join('')}
+    <button class="btn" onclick="adminSavePayment()">💾 Save addresses</button>
+    <p class="small" style="margin-top:10px">Token deposit destinations (sellers send here):</p>
+    ${d.tokens.map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b><br>
+      <span class="small">${esc(t.deposit_info||'⚠️ not set')}</span></span>
+      ${t.deposit_copy?`<button class="btn2" style="padding:7px 10px" data-copy="${esc(t.deposit_copy)}" onclick="copyText(this.dataset.copy,'${esc(t.symbol)} deposit copied')">📋 Copy</button>`:''}
+      <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button></div>`).join('')}
+    <h3 style="margin-top:14px">✏️ Edit texts</h3>
+    <p class="small">Terms & Privacy show in the app (Wallet page) and bot. Welcome placeholders: {name} {status} {desk_name} {support_hours}. Daily reminder sends 08:00 EAT when desk is open. Reset restores the built-in default.</p>
+    ${[['terms','📜 Terms & Conditions'],['privacy','🔒 Privacy Policy'],
+       ['welcome','👋 Welcome message'],['reminder','☀️ Daily reminder']].map(([k,label])=>`
+      <label>${label}${(d.editable_texts||{})[k]&&(d.editable_texts[k].is_custom)?' · ✏️ customised':''}</label>
+      <textarea id="text-${k}" rows="${k==='terms'?10:5}">${esc(((d.editable_texts||{})[k]||{}).value||'')}</textarea>
+      <div class="row"><button class="btn2" onclick="adminSaveText('${k}')">💾 Save ${k}</button>
+        <button class="btn2" onclick="adminResetText('${k}')">↩️ Reset to default</button></div>`).join('')}
     <h3 style="margin-top:14px">🧧 Create red packet</h3>
     <div class="row"><input id="rpPool" type="number" placeholder="Pool $" value="2">
       <input id="rpMax" type="number" placeholder="Max users 1-10" value="10"></div>
@@ -921,7 +945,27 @@ async function loadAdmin(){
         ${t.active
           ? `<button class="btn2" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','hide')">🙈 Hide</button>`
           : `<button class="btn-green" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','show')">👀 Show</button>`}
+        <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button>
         </span></div>`;}).join('')}
+    <div id="tokenEditBox" class="hidden">
+      <h3 style="margin-top:14px">✏️ Edit token <span id="editSymLabel"></span></h3>
+      <div class="row"><input id="editName" placeholder="Name">
+        <select id="editType">
+          <option value="unlisted">🪙 Unlisted</option><option value="market">📈 Market</option>
+          <option value="exchange">🏦 Exchange USDT</option><option value="stable">💲 Stable/USDC</option>
+        </select></div>
+      <div class="row"><input id="editPrice" type="number" step="any" placeholder="Buy price">
+        <select id="editCurrency"><option value="kes">KSh each</option><option value="usd">USD each</option></select></div>
+      <div class="row"><input id="editMin" type="number" step="any" placeholder="Min sell amount">
+        <input id="editMarketId" placeholder="Market ID (market only)"></div>
+      <label>Deposit address / UID / instructions</label>
+      <textarea id="editDeposit" rows="2"></textarea>
+      <div class="row"><select id="editStatus"><option value="live">🟢 Live</option>
+        <option value="soon">🔜 Coming soon</option></select>
+        <select id="editActive"><option value="1">👀 Shown</option><option value="0">🙈 Hidden</option></select></div>
+      <div class="row"><button class="btn" onclick="adminSaveTokenEdit()">💾 Save token</button>
+        <button class="btn2" onclick="document.getElementById('tokenEditBox').classList.add('hidden')">Cancel</button></div>
+    </div>
     <h3 style="margin-top:14px">📊 Edit rate</h3>
     <select id="admSymbol" onchange="adminRateChange()">${d.tokens.map(t=>`<option value="${esc(t.symbol)}" ${t.symbol===(window._rateSymbol||'')?'selected':''}>${esc(t.symbol)}</option>`).join('')}</select>
     <p class="small" id="rateCurrent"></p>
@@ -982,7 +1026,9 @@ async function loadAdmin(){
     <button class="btn" onclick="adminTaskCreate()">🎯 Add task</button>
     `;
   window._buyLiquidity = d.buy_liquidity || [];
-  Object.keys(drafts).forEach(id=>{ if ($(id) && drafts[id] !== '') $(id).value=drafts[id]; });
+  Object.keys(drafts).forEach(id=>{ if ($(id) && drafts[id] !== '' &&
+    !(window._draftClear||[]).includes(id)) $(id).value=drafts[id]; });
+  window._draftClear = [];
   renderAdminOrders(); renderAdminUsers(); collapseAdmin();
   setNewTokenStatus(window._newTokenStatus || 'soon');
   newTokenTypeHint();
@@ -1040,14 +1086,67 @@ function renderAdminUsers(){
     (u.first_name||'').toLowerCase().includes(q)).slice(0,50);
   el.innerHTML = rows.map(u=>`<div class="rate" style="flex-direction:column;align-items:stretch">
     <span><b>@${esc(u.username||u.id)}</b> ${esc(u.first_name||'')} <span class="small">id ${u.id}
-    ${u.banned?'· 🚫 banned':''}${u.is_tester?'· 🧪 tester':''}</span><br>
+    ${u.banned?'· 🚫 banned':''}${u.restricted?'· ⛔ restricted':''}${u.is_tester?'· 🧪 tester':''}</span><br>
     <span class="small">🛡 ${u.trust}/1000 · Lv.${u.level} ${esc(u.level_name)}</span></span>
     <div class="row" style="flex-wrap:wrap">
       <button class="btn2" onclick="document.getElementById('trustUserId').value=${u.id};toast('User ${u.id} selected for trust adjust')">🛡 Trust</button>
       <button class="${u.banned?'btn-green':'btn-red'}" onclick="adminBanUser(${u.id},${u.banned?'false':'true'})">${u.banned?'✅ Unban':'🚫 Ban'}</button>
       <button class="btn2" onclick="adminTesterUser(${u.id},${u.is_tester?'false':'true'})">${u.is_tester?'🧪 Remove tester':'🧪 Add tester'}</button>
+      <button class="${u.restricted?'btn-green':'btn2'}" onclick="adminRestrictUser(${u.id},${u.restricted?'false':'true'})">${u.restricted?'✅ Unrestrict':'⛔ Restrict'}</button>
     </div></div>`).join('') || '<p class="muted">No users match.</p>';
 }
+async function adminRestrictUser(uid,restrict){ try{
+  const r=await api('/api/admin/restrict',{user_id:uid,restrict});
+  adminQueued(r, restrict?'⛔ Restricted '+uid+' (browse only)':'✅ Unrestricted '+uid);
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminSavePayment(){ try{
+  const body={};
+  ['escrow_mpesa','escrow_bsc','buy_mpesa','buy_bsc','advertise_bsc']
+    .forEach(k=>{ body[k]=$('pay-'+k).value.trim(); });
+  if (Object.values(body).some(v=>!v)) return toast('❌ No address can be empty.');
+  const r=await api('/api/admin/payment-details',body);
+  window._draftClear=['pay-escrow_mpesa','pay-escrow_bsc','pay-buy_mpesa','pay-buy_bsc','pay-advertise_bsc'];
+  toast('✅ Addresses saved — new orders use them immediately'); loadAdmin();
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminSaveText(key){ try{
+  const value=$('text-'+key).value.trim();
+  if (!value) return toast('❌ Text cannot be empty — use Reset for the default.');
+  await api('/api/admin/texts',{key,value});
+  window._draftClear=['text-'+key];
+  toast('✅ '+key+' saved'); loadAdmin(); loadWallet();
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminResetText(key){ try{
+  await api('/api/admin/texts',{key,reset:true});
+  window._draftClear=['text-'+key];
+  toast('↩️ '+key+' reset to default'); loadAdmin(); loadWallet();
+ }catch(e){ toast('❌ '+e.message); } }
+function adminEditToken(sym){
+  const t=(window._adminTokens||[]).find(x=>x.symbol===sym); if (!t) return;
+  window._editSymbol=sym;
+  $('tokenEditBox').classList.remove('hidden');
+  $('editSymLabel').textContent='— '+sym;
+  $('editName').value=t.name||''; $('editType').value=t.token_type||'unlisted';
+  $('editPrice').value=(t.pricing==='kes'||t.pricing==='tiered_kes') ? (t.price_kes||'')
+    : (t.price_usd||'');
+  $('editCurrency').value=(t.pricing==='kes'||t.pricing==='tiered_kes')?'kes':'usd';
+  $('editMin').value=t.min_amount||0; $('editMarketId').value=t.market_id||'';
+  $('editDeposit').value=t.deposit_info||'';
+  $('editStatus').value=t.status==='soon'?'soon':'live';
+  $('editActive').value=t.active?'1':'0';
+  $('tokenEditBox').scrollIntoView({behavior:'smooth',block:'center'});
+}
+async function adminSaveTokenEdit(){ try{
+  const sym=window._editSymbol; if (!sym) return;
+  const body={symbol:sym,name:$('editName').value.trim(),
+    token_type:$('editType').value,status:$('editStatus').value,
+    active:$('editActive').value==='1',
+    min_amount:parseFloat($('editMin').value||0),
+    deposit:$('editDeposit').value.trim(),market_id:$('editMarketId').value.trim()};
+  if ($('editPrice').value!==''){ body.price=parseFloat($('editPrice').value);
+    body.currency=$('editCurrency').value; }
+  const r=await api('/api/admin/tokens/edit',body);
+  toast('✅ '+sym+' updated'); loadAdmin(); loadRates(); loadBuy();
+ }catch(e){ toast('❌ '+e.message); } }
 async function adminBanUser(uid,ban){ try{
   const r=await api('/api/admin/ban',{user_id:uid,ban});
   adminQueued(r, ban?'🚫 Banned '+uid:'✅ Unbanned '+uid);
