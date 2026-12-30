@@ -1024,13 +1024,13 @@ async function loadAdmin(){
     <button class="btn" onclick="adminRP()">Create red packet</button>
     <div id="adminPackets" style="margin-top:8px">${packets}</div>
     <h3 style="margin-top:14px">🪙 Add new token / exchange USDT</h3>
-    <p class="small">Works for Sell + Buy. Unlisted sells at buy price + spread; market at market ±5%; exchange USDT &amp; stable/USDC sell at live USD/KES. Add as Coming soon now, open live later below.</p>
+    <p class="small">Works for Sell + Buy. Unlisted sells at buy price + spread; market/listed at market ± its discount (PI −KSh 2, WLD −KSh 5, others −5% unless you set % or flat KSh below); exchange USDT &amp; stable/USDC sell at live USD/KES. Add as Coming soon now, open live later below.</p>
     <div class="row"><input id="newSym" placeholder="Symbol e.g. NEW1 / USDT-KRAKEN" style="text-transform:uppercase">
       <input id="newName" placeholder="Name e.g. New Token"></div>
     <label>Type</label>
     <select id="newType" onchange="newTokenTypeHint()">
       <option value="unlisted">🪙 Unlisted token (spread pricing)</option>
-      <option value="market">📈 Market token (market ±5%)</option>
+      <option value="market">📈 Market / listed token (market ± discount)</option>
       <option value="exchange">🏦 Exchange USDT (internal transfer, FX sell)</option>
       <option value="stable">💲 Stable / USDC balance (FX sell)</option>
     </select>
@@ -1039,6 +1039,14 @@ async function loadAdmin(){
     <p class="small" id="newTypeHint"></p>
     <div class="row"><input id="newMin" type="number" step="any" placeholder="Min sell amount (0 = none)">
       <input id="newMarketId" placeholder="Market ID (CoinGecko, market only, optional)"></div>
+    <div id="newDiscountRow" class="hidden">
+      <label>📉 Market discount — desk buys market minus this, sells market plus this</label>
+      <div class="row"><select id="newDiscountType" onchange="discountHint('new')">
+          <option value="pct">% of market</option>
+          <option value="kes">Flat KSh off market KSh price</option></select>
+        <input id="newDiscountValue" type="number" step="any" placeholder="Discount value (blank = default)"></div>
+      <p class="small" id="newDiscountHint"></p>
+    </div>
     <label>Deposit address / UID (sellers send here)</label>
     <select id="newDepositPick" onchange="pickSavedDeposit(this,'newDeposit')">
       <option value="">📋 Use my saved address / UID… (or type below)</option>
@@ -1055,7 +1063,7 @@ async function loadAdmin(){
     ${d.tokens.map(t=>{const l=(d.buy_liquidity||[]).find(x=>x.symbol===t.symbol);
       const state = !t.active ? '🙈 hidden' : (t.status==='soon' ? '🔜 coming soon' : '🟢 live');
       return `<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b> ${esc(t.name)}<br>
-        <span class="small">${esc(t.token_type||'')} · ${state} · stock ${l?l.cap_amount:0}</span></span>
+        <span class="small">${esc(t.token_type||'')} · ${state} · stock ${l?l.cap_amount:0}${discountText(t)}</span></span>
         <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
         ${t.status==='soon'
           ? `<button class="btn-green" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','live')">🟢 Go live</button>`
@@ -1076,6 +1084,14 @@ async function loadAdmin(){
         <select id="editCurrency"><option value="kes">KSh each</option><option value="usd">USD each</option></select></div>
       <div class="row"><input id="editMin" type="number" step="any" placeholder="Min sell amount">
         <input id="editMarketId" placeholder="Market ID (market only)"></div>
+      <div id="editDiscountRow">
+        <label>📉 Market discount — desk buys market minus this, sells market plus this</label>
+        <div class="row"><select id="editDiscountType" onchange="discountHint('edit')">
+            <option value="pct">% of market</option>
+            <option value="kes">Flat KSh off market KSh price</option></select>
+          <input id="editDiscountValue" type="number" step="any" placeholder="Discount value"></div>
+        <p class="small" id="editDiscountHint"></p>
+      </div>
       <label>Deposit address / UID / instructions</label>
       <select id="editDepositPick" onchange="pickSavedDeposit(this,'editDeposit')">
         <option value="">📋 Use my saved address / UID… (or type below)</option>
@@ -1096,7 +1112,7 @@ async function loadAdmin(){
     <p class="small">Fill ONE box only — the current rate is prefilled. Saving refreshes the dashboard.</p>
     <button class="btn2" onclick="adminRate()">Save rate</button>
     <h3 style="margin-top:14px">🛒 Buy from Desk — unlisted spread & stock</h3>
-    <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK). PI/WLD/SLC sell at market +5%; exchange USDT &amp; USDC at live USD/KES. Stock grows automatically when you mark a sell-to-desk order Paid (+amount you bought). Reserved on buy order, restored on cancel/reject, deducted when a buy order is paid. Save stock only to correct/set a starting amount.</p>
+    <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK). PI sells at market +KSh 2, WLD +KSh 5, SLC +5% (market discount set per token in Edit); exchange USDT &amp; USDC at live USD/KES. Stock grows automatically when you mark a sell-to-desk order Paid (+amount you bought). Reserved on buy order, restored on cancel/reject, deducted when a buy order is paid. Save stock only to correct/set a starting amount.</p>
     <div class="row"><input id="buySpread" type="number" placeholder="Spread %" value="${d.buy_spread_pct ?? 25}">
       <button class="btn2" onclick="adminBuySpread()">Save spread %</button></div>
     <label>Stock asset</label>
@@ -1316,6 +1332,23 @@ async function adminResetText(key){ try{
   window._draftClear=['text-'+key];
   toast('↩️ '+key+' reset to default'); loadAdmin(); loadWallet();
  }catch(e){ toast('❌ '+e.message); } }
+function discountText(t){
+  if (!t || t.token_type!=='market') return '';
+  const eff = (t.effective_discount_pct!==null && t.effective_discount_pct!==undefined)
+    ? t.effective_discount_pct
+    : ((rates||[]).find(r=>r.symbol===t.symbol)||{}).effective_discount_pct;
+  const effTxt = (eff!==null && eff!==undefined) ? ` (≈${Number(eff).toFixed(2)}%)` : '';
+  return t.discount_type==='kes'
+    ? ` · market −KSh ${t.discount_value}${effTxt} / +KSh ${t.discount_value}`
+    : ` · market −${t.discount_value}% / +${t.discount_value}%`;
+}
+function discountHint(prefix){
+  const typeEl=$(prefix+'DiscountType'), hint=$(prefix+'DiscountHint');
+  if (!typeEl || !hint) return;
+  hint.textContent = typeEl.value==='kes'
+    ? 'Flat KSh: e.g. PI market KSh 30 − KSh 2 = desk pays KSh 28, sells KSh 32. PI default KSh 2, WLD KSh 5.'
+    : '% of market: e.g. 5 = desk buys market −5%, sells market +5% (default for other listed tokens).';
+}
 function adminEditToken(sym){
   const t=(window._adminTokens||[]).find(x=>x.symbol===sym);
   if (!t || !$('tokenEditBox')) return toast('⚠️ Token not loaded — tap ↻ Refresh dashboard');
@@ -1330,6 +1363,11 @@ function adminEditToken(sym){
     : (t.price_usd||'');
   $('editCurrency').value=(t.pricing==='kes'||t.pricing==='tiered_kes')?'kes':'usd';
   $('editMin').value=t.min_amount||0; $('editMarketId').value=t.market_id||'';
+  if ($('editDiscountType')) $('editDiscountType').value=t.discount_type||'pct';
+  if ($('editDiscountValue')) $('editDiscountValue').value=(t.discount_value ?? 5);
+  if ($('editDiscountRow')) $('editDiscountRow').style.display =
+    (t.token_type==='market') ? '' : 'none';
+  discountHint('edit');
   $('editDeposit').value=t.deposit_info||'';
   if ($('editDepositPick')) $('editDepositPick').value='';
   $('editStatus').value=t.status==='soon'?'soon':'live';
@@ -1343,7 +1381,10 @@ async function adminSaveTokenEdit(){ try{
     token_type:$('editType').value,status:$('editStatus').value,
     active:$('editActive').value==='1',
     min_amount:parseFloat($('editMin').value||0),
-    deposit:$('editDeposit').value.trim(),market_id:$('editMarketId').value.trim()};
+    deposit:$('editDeposit').value.trim(),market_id:$('editMarketId').value.trim(),
+    discount_type:$('editDiscountType')?$('editDiscountType').value:'pct',
+    discount_value:$('editDiscountValue')&&$('editDiscountValue').value!==''
+      ?parseFloat($('editDiscountValue').value):null};
   if ($('editPrice').value!==''){ body.price=parseFloat($('editPrice').value);
     body.currency=$('editCurrency').value; }
   const r=await api('/api/admin/tokens/edit',body);
@@ -1397,7 +1438,7 @@ function adminRateChange(){
   const t=(window._adminTokens||[]).find(x=>x.symbol===sel.value);
   if (!t) return;
   if ($('rateCurrent')) $('rateCurrent').textContent =
-    'Current '+t.symbol+': '+(t.price_display||'')+' · pricing '+(t.pricing||'') +
+    'Current '+t.symbol+': '+(t.price_display||'')+' · pricing '+(t.pricing||'')+discountText(t) +
     (t.pricing==='market' ? ' — ⚠️ saving a rate here replaces market pricing with your fixed price.' :
      t.pricing==='tiered_kes' ? ' — ⚠️ saving a KSh rate replaces the tiers with one flat rate.' : '');
   if ($('admKes')) $('admKes').value = (t.pricing==='kes'||t.pricing==='tiered_kes') && t.price_kes ? t.price_kes : '';
@@ -1424,10 +1465,12 @@ function setNewTokenStatus(st){
 function newTokenTypeHint(){
   const t=$('newType') ? $('newType').value : 'unlisted';
   const hints={unlisted:'Buy price per token. Desk sells at buy price + spread.',
-    market:'With a Market ID: desk buys market −5%, sells market +5% (price optional). No Market ID: enter buy price, sell is the matching +5%.',
+    market:'With a Market ID: desk buys market minus your discount, sells market plus it — choose % or flat KSh below (PI KSh 2, WLD KSh 5, others 5% default). Price optional. No Market ID: enter buy price, sell is market + discount.',
     exchange:'Buy price = KSh per $1 (e.g. 124). Desk sells at live USD/KES, never above market. Deposit = your exchange UID.',
     stable:'Buy price per $1 balance (e.g. KSh 105). Desk sells at live USD/KES.'};
   if ($('newTypeHint')) $('newTypeHint').textContent = hints[t] || '';
+  if ($('newDiscountRow')) $('newDiscountRow').classList.toggle('hidden', t!=='market');
+  discountHint('new');
   if (t==='exchange' && $('newCurrency')) $('newCurrency').value='kes';
 }
 async function adminAddToken(){
@@ -1437,9 +1480,12 @@ async function adminAddToken(){
     price:$('newPrice').value ? parseFloat($('newPrice').value) : null,
     currency:$('newCurrency').value,
     min_amount:parseFloat($('newMin').value||0),
-    deposit:$('newDeposit').value.trim(), market_id:$('newMarketId').value.trim()});
+    deposit:$('newDeposit').value.trim(), market_id:$('newMarketId').value.trim(),
+    discount_type:$('newDiscountType')?$('newDiscountType').value:'pct',
+    discount_value:$('newDiscountValue')&&$('newDiscountValue').value!==''
+      ?parseFloat($('newDiscountValue').value):null});
     toast('✅ '+r.token.symbol+' added — '+(r.token.status==='live'?'🟢 LIVE':'🔜 Coming soon'));
-    ['newSym','newName','newPrice','newMin','newMarketId','newDeposit'].forEach(id=>{ if ($(id)) $(id).value=''; });
+    ['newSym','newName','newPrice','newMin','newMarketId','newDeposit','newDiscountValue'].forEach(id=>{ if ($(id)) $(id).value=''; });
     loadAdmin(); loadRates(); loadBuy();
   }catch(e){ toast('❌ '+e.message); } }
 async function adminTokenStatus(sym,action){
