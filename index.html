@@ -274,12 +274,12 @@ pre{overflow-wrap:anywhere}
     <div class="card">
       <div class="muted">Balance (referrals + red packets + tasks)</div>
       <div class="big" id="balance">$0.00</div>
-      <p class="small">Withdraw from $2 · fee 5% (you receive 95%) · BSC USDT or M-Pesa</p>
+      <p class="small">Withdraw from $2 · fee 5% (you receive 95%) · $ USDT BSC (BEP20) address or M-Pesa</p>
       <div style="margin-top:14px">
         <label>Amount (USD)</label><input id="wdAmount" type="number" inputmode="decimal" placeholder="2" oninput="wdPreview()">
         <p class="small" id="wdPreview"></p>
         <label>Payout</label>
-        <select id="wdMethod"><option value="bsc">💲 BSC USDT address</option>
+        <select id="wdMethod"><option value="bsc">💲 $ USDT BSC (BEP20) address</option>
         <option value="mpesa">📱 M-Pesa</option></select>
         <label>Detail</label><input id="wdDetail" placeholder="0x… address / M-Pesa number + name">
         <button class="btn" onclick="withdraw()">🏧 Request withdrawal</button>
@@ -586,7 +586,8 @@ async function createBuyOrder(){
       <p class="muted">Price + stock locked for ${o.expiry_minutes} minutes. You buy
       <b>${o.amount} ${esc(o.symbol)}</b> for <b>KSh ${o.total_kes.toFixed(2)} / $${o.total_usd.toFixed(2)}</b>,
       received to <b>${esc(o.receive_detail)}</b>.</p>
-      <p style="margin:10px 0">${esc(o.pay_info)}</p>
+      <p style="margin:10px 0">${esc(String(o.pay_info||'').split('\n')[0])}</p>
+      ${paymentMethodsHtml(o.payment_methods)}
       <div class="row" style="margin-top:8px">
         ${o.pay_copy ? `<button class="btn2" onclick="copyText('${esc(o.pay_copy)}','Pay detail copied')">📋 Copy pay detail</button>` : ''}
         <button class="btn2" onclick="copyText('${esc(o.order_id)}','Reference copied')">📋 Copy reference</button>
@@ -693,6 +694,14 @@ async function sendSupport(){
     $('supportMsg').value=''; toast('✅ Message sent to support. Replies come in the bot DM.');
   }catch(e){ toast('❌ '+e.message); }
 }
+function paymentMethodsHtml(list){
+  if (!list || !list.length) return '';
+  return `<p class="small" style="margin:10px 0 4px"><b>Also accepted:</b></p>` +
+    list.map(m=>`<div class="rate"><span><b>${esc(m.label)}</b>${m.note?' <span class="small">('+esc(m.note)+')</span>':''}<br>
+      <span class="small">${esc(m.value)}</span></span>
+      <button class="btn2" style="padding:7px 10px" data-copy="${esc(m.value)}"
+        onclick="copyText(this.dataset.copy,'${esc(m.label)} copied')">📋 Copy</button></div>`).join('');
+}
 async function loadEscrow(){
   const d = await api('/api/escrow').catch(e=>({error:e.message}));
   if (d.error) return $('escrowBody').textContent = d.error;
@@ -714,14 +723,15 @@ async function loadEscrow(){
     if (e.status==='awaiting_admin')
       html += `<p style="margin:10px 0">⏳ Both sides agreed. Waiting for Admin to accept (10 minutes). <b>Do NOT send money yet.</b></p>`;
     if (e.hold_instruction && e.you_are==='buyer')
-      html += `<p style="margin:10px 0">✅ Admin accepted. ${esc(e.hold_instruction)}<br>
+      html += `<p style="margin:10px 0">✅ Admin accepted. ${esc(String(e.hold_instruction).split('\n')[0])}<br>
         <span class="small">You have 10 minutes to send, then submit proof below.</span></p>
+        ${paymentMethodsHtml(e.payment_methods)}
         <input id="escProof" placeholder="Tx hash / M-Pesa code">
         <button class="btn" onclick="escProof()">📥 Submit proof</button>`;
     if (e.hold_instruction && e.you_are==='seller')
       html += `<p style="margin:10px 0">⏳ Buyer is sending the hold money. <b>Do NOT deliver anything yet.</b></p>`;
     if (['awaiting_payment','proof_submitted','funded'].includes(e.status))
-      html += `<label style="margin-top:12px">Your payout detail (same rail: ${e.method==='bsc'?'BSC USDT address':'M-Pesa number + name'})</label>
+      html += `<label style="margin-top:12px">Your payout detail (same rail: ${e.method==='bsc'?'$ USDT BSC (BEP20) address':'M-Pesa number + name'})</label>
         <input id="escPayout" placeholder="${e.method==='bsc'?'0x…':'0712345678 Mike'}" value="${esc(e.you_are==='seller' ? (e.seller_payout_detail||'') : (e.buyer_payout_detail||''))}">
         <button class="btn2" onclick="escPayout()">Save payout detail</button>`;
     if (e.status==='funded')
@@ -836,9 +846,10 @@ async function loadAdvertise(){
     <input id="adLink" placeholder="https://t.me/…">
     <label>Short description</label>
     <textarea id="adDesc" rows="3" placeholder="What should users do? e.g. Join our channel"></textarea>
-    <label>Pay $${d.cost_usd.toFixed(2)} USDT BSC (BEP20) only to:</label>
+    <label>Pay $${d.cost_usd.toFixed(2)} — ${esc(d.pay_network||'$ USDT BSC (BEP20) only')}:</label>
     <div class="mono">${esc(d.pay_address)}</div>
     <button class="btn2" style="margin:8px 0" onclick="copyText('${esc(d.pay_address)}','Pay address copied')">📋 Copy pay address</button>
+    ${paymentMethodsHtml(d.payment_methods)}
     <label>Payment proof — tx hash</label>
     <input id="adProof" placeholder="0x… tx hash">
     <label>Payment screenshot (JPG/PNG, auto-compressed)</label>
@@ -944,6 +955,7 @@ function savedDepositOptions(d){
   add('🤝 Escrow BSC',pay.escrow_bsc); add('🛒 Buy payment BSC',pay.buy_bsc);
   add('📣 Advertise BSC',pay.advertise_bsc);
   add('🤝 Escrow M-Pesa',pay.escrow_mpesa); add('🛒 Buy payment M-Pesa',pay.buy_mpesa);
+  (d.payment_methods||[]).forEach(m=>add('💳 '+m.label,m.value));
   (d.tokens||[]).forEach(t=>add((t.token_type==='exchange'?'🏦 ':'🪙 ')+t.symbol+' deposit',t.deposit_copy));
   return out.join('');
 }
@@ -1014,6 +1026,19 @@ async function loadAdmin(){
       <div class="row"><input id="pay-${k}" value="${esc((d.payment_details||{})[k]||'')}">
         <button class="btn2" style="flex:0 0 64px" data-copy="${esc((d.payment_details||{})[k]||'')}" onclick="copyText(this.dataset.copy,'Copied')">📋 Copy</button></div>`).join('')}
     <button class="btn" onclick="adminSavePayment()">💾 Save addresses</button>
+    <h4 style="margin:16px 0 4px">💳 Payment methods — extra addresses</h4>
+    <p class="small">Add extra receiving destinations (e.g. Binance UID, ETH ERC20) and tick where users see them: Escrow hold, Buy payment and/or Advertise payment. They show alongside the M-Pesa / $ USDT BSC (BEP20) details above.</p>
+    <div class="scroll-box" id="adminPayMethods">${paymentMethodsAdminHtml(d.payment_methods)}</div>
+    <input type="hidden" id="pmId" value="">
+    <label>Label</label><input id="pmLabel" placeholder="e.g. Binance UID / ETH ERC20">
+    <label>Address / UID / number</label><input id="pmValue" placeholder="UID or wallet address">
+    <label>Note / network (optional)</label><input id="pmNote" placeholder="e.g. internal transfer / ERC20 only">
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pmEscrow" style="width:auto"> 🤝 Show for Escrow</label>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pmBuy" style="width:auto"> 🛒 Show for Buy payment</label>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pmAdvertise" style="width:auto"> 📣 Show for Advertise payment</label>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pmActive" style="width:auto" checked> 👁 Show to users (active)</label>
+    <div class="row"><button class="btn" id="pmSaveBtn" onclick="adminSavePayMethod()">➕ Add payment method</button>
+      <button class="btn2 hidden" id="pmCancelBtn" onclick="adminCancelPayMethod()">Cancel edit</button></div>
     <p class="small" style="margin-top:10px"><b>🏦 Exchange UIDs</b> (internal transfer — sellers send USDT here):</p>
     <div class="scroll-box">${d.tokens.filter(t=>t.token_type==='exchange').map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.name)}</b><br>
       <span class="small">UID: <b>${esc(t.deposit_copy||'⚠️ not set')}</b><br>${esc(t.deposit_info||'')}</span></span>
@@ -1363,6 +1388,56 @@ async function adminSavePayment(){ try{
   const r=await api('/api/admin/payment-details',body);
   window._draftClear=['pay-escrow_mpesa','pay-escrow_bsc','pay-buy_mpesa','pay-buy_bsc','pay-advertise_bsc'];
   toast('✅ Addresses saved — new orders use them immediately'); loadAdmin();
+ }catch(e){ toast('❌ '+e.message); } }
+function paymentMethodsAdminHtml(list){
+  if (!list || !list.length) return '<p class="muted">No extra payment methods yet — add one below.</p>';
+  const badge=m=>[m.for_escrow?'🤝 Escrow':'',m.for_buy?'🛒 Buy':'',m.for_advertise?'📣 Advertise':'']
+    .filter(Boolean).join(' · ');
+  return list.map(m=>`<div class="rate"><span><b>${esc(m.label)}</b>${m.active?'':' <span class="small">(hidden)</span>'}<br>
+    <span class="small">${esc(m.value)}${m.note?' · '+esc(m.note):''}<br>${esc(badge(m))}</span></span>
+    <button class="btn2" style="padding:7px 10px" data-copy="${esc(m.value)}"
+      onclick="copyText(this.dataset.copy,'${esc(m.label)} copied')">📋 Copy</button>
+    <button class="btn2" style="padding:7px 10px" onclick="adminEditPayMethod(${m.id})">✏️ Edit</button>
+    <button class="btn-red" style="padding:7px 10px" onclick="adminDeletePayMethod(${m.id},'${esc(m.label)}')">🗑 Delete</button></div>`).join('');
+}
+function adminEditPayMethod(id){
+  const m=((window._adminData||{}).payment_methods||[]).find(x=>x.id===id);
+  if (!m) return toast('⚠️ Payment method not loaded — tap ↻ Refresh dashboard');
+  $('pmId').value=m.id; $('pmLabel').value=m.label||''; $('pmValue').value=m.value||'';
+  $('pmNote').value=m.note||''; $('pmEscrow').checked=!!m.for_escrow;
+  $('pmBuy').checked=!!m.for_buy; $('pmAdvertise').checked=!!m.for_advertise;
+  $('pmActive').checked=!!m.active;
+  $('pmSaveBtn').textContent='💾 Save payment method';
+  $('pmCancelBtn').classList.remove('hidden');
+  toast('✏️ Editing '+m.label);
+  $('pmLabel').scrollIntoView({behavior:'smooth',block:'center'});
+}
+function adminCancelPayMethod(){
+  $('pmId').value=''; $('pmLabel').value=''; $('pmValue').value=''; $('pmNote').value='';
+  $('pmEscrow').checked=$('pmBuy').checked=$('pmAdvertise').checked=false;
+  $('pmActive').checked=true;
+  $('pmSaveBtn').textContent='➕ Add payment method';
+  $('pmCancelBtn').classList.add('hidden');
+}
+async function adminSavePayMethod(){ try{
+  const body={action:$('pmId').value?'edit':'add',
+    id:$('pmId').value?parseInt($('pmId').value):undefined,
+    label:$('pmLabel').value.trim(), value:$('pmValue').value.trim(),
+    note:$('pmNote').value.trim(), for_escrow:$('pmEscrow').checked,
+    for_buy:$('pmBuy').checked, for_advertise:$('pmAdvertise').checked,
+    active:$('pmActive').checked};
+  if (body.label.length<2) return toast('❌ Enter a label, e.g. Binance UID or ETH ERC20.');
+  if (!body.value) return toast('❌ Enter the address / UID / number.');
+  if (!body.for_escrow && !body.for_buy && !body.for_advertise)
+    return toast('❌ Tick at least one: Escrow, Buy payment or Advertise.');
+  await api('/api/admin/payment-methods',body);
+  window._draftClear=['pmId','pmLabel','pmValue','pmNote'];
+  toast('✅ Payment method saved — users see it immediately'); loadAdmin();
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminDeletePayMethod(id,label){ try{
+  if (!confirm('Delete payment method "'+label+'"? Users will no longer see it.')) return;
+  await api('/api/admin/payment-methods',{action:'delete',id});
+  toast('🗑 Deleted '+label); loadAdmin();
  }catch(e){ toast('❌ '+e.message); } }
 async function adminSaveText(key){ try{
   const value=$('text-'+key).value.trim();
