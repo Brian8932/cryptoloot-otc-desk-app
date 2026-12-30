@@ -72,8 +72,8 @@ TERMS = TERMS.replace("__USD_KES__", f"{USD_KES:g}")
 
 PRIVACY = """🔒 CryptoLoot OTC Desk — Privacy Policy
 
-What we collect: your Telegram ID and username, your orders and escrows, payout/receiving details you submit (M-Pesa number, Binance UID, wallet address), proof screenshots / tx hashes, support messages, and referral/task/red-packet records.
-How we use it: only to process your trades, escrows, withdrawals and rewards, verify payments, prevent fraud/abuse, and answer support. We never ask for PIN, OTP, password or seed phrase.
+What we collect: your Telegram ID and username, your orders and escrows, payout/receiving details you submit (M-Pesa number, Binance UID, wallet address), proof screenshots / tx hashes, support messages, referral/task/red-packet records, and a device fingerprint hash from the Mini App (canvas/screen/timezone/language/hardware signals plus a random device ID stored in the app — hashed, never the raw signals).
+How we use it: only to process your trades, escrows, withdrawals and rewards, verify payments, prevent fraud/abuse (including multi-account reward farming: rewards are one account per device, so a second account on a device that already claimed rewards cannot claim tasks, red packets or referral withdrawals — trading is unaffected), and answer support. We never ask for PIN, OTP, password or seed phrase.
 Sharing: your data is not sold. Order details are visible only to Admin; other users never see your orders or payout details. We use Telegram, our hosting and database providers only to run the bot/app.
 Retention: trade and support records are kept while the desk operates, for accounting, dispute and fraud-prevention purposes. You may ask Admin to delete your support messages; completed trade records may be kept where needed for accounting/disputes.
 Contact: message Support in the app (Wallet page) or the bot — Admin replies in the bot DM.
@@ -209,11 +209,12 @@ def queue(kind, payload):
 
 
 _schema_done = False
+_schema_db = None  # object identity: a swapped db (tests) re-runs DDL
 
 
 def ensure_schema():
-    global _schema_done
-    if _schema_done:
+    global _schema_done, _schema_db
+    if _schema_done and _schema_db is db:
         return
     ddls = (
         "CREATE TABLE IF NOT EXISTS advertisements("
@@ -252,6 +253,15 @@ def ensure_schema():
         "ALTER TABLE tokens ADD COLUMN token_type TEXT DEFAULT ''",
         "ALTER TABLE tokens ADD COLUMN status TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN restricted INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN device_hash TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN fingerprint_hash TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN device_whitelisted INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN device_seen_at INTEGER DEFAULT 0",
+        "ALTER TABLE app_nonces ADD COLUMN device_hash TEXT DEFAULT ''",
+        "ALTER TABLE app_nonces ADD COLUMN fingerprint_hash TEXT DEFAULT ''",
+        "CREATE TABLE IF NOT EXISTS device_reward_claims("
+        "device_hash TEXT PRIMARY KEY, user_id INTEGER, "
+        "kind TEXT DEFAULT '', created_at INTEGER)",
         "CREATE TABLE IF NOT EXISTS support_messages("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT,"
         "first_name TEXT, message TEXT, source TEXT DEFAULT 'app',"
@@ -283,6 +293,7 @@ def ensure_schema():
     except Exception:
         pass
     _schema_done = True
+    _schema_db = db
 
 
 def admin_stats():
@@ -390,6 +401,134 @@ def is_restricted(user):
         return bool(user["restricted"])
     except Exception:
         return False
+
+DEVICE_REWARD_MSG = ("⛔ This device already claimed rewards with another "
+                     "account. Rewards (tasks, red packets and referral "
+                     "withdrawals) are one account per device — trading is "
+                     "still allowed. Contact 🆘 Support if you think this "
+                     "is a mistake.")
+
+def _clean_device_hash(v):
+    v = str(v or "").strip().lower()
+    return v if 16 <= len(v) <= 128 and all(
+        c in "0123456789abcdef" for c in v) else ""
+
+
+def record_device(user_id, device_hash, fingerprint_hash="", current=None):
+    """Store the Mini App device fingerprint hash(es) for this account.
+
+    device_hash includes the localStorage device id; fingerprint_hash is
+    canvas/screen/timezone/language/hardware only, so it still matches
+    when Telegram isolates web storage per account on the same phone.
+    """
+    dh, fh = _clean_device_hash(device_hash), _clean_device_hash(fingerprint_hash)
+    if not dh and not fh:
+        return
+    if current is not None and (not dh or current.get("device_hash") == dh) \
+            and (not fh or current.get("fingerprint_hash") == fh):
+        return  # unchanged — no extra Turso round-trip per request
+    try:
+        ensure_schema()
+        db.execute(
+            "UPDATE users SET "
+            "device_hash=CASE WHEN ?<>'' THEN ? ELSE device_hash END, "
+            "fingerprint_hash=CASE WHEN ?<>'' THEN ? ELSE fingerprint_hash END, "
+            "device_seen_at=? WHERE id=?",
+            (dh, dh, fh, fh, int(time.time()), user_id))
+        # Backfill: accounts that already earned rewards before this
+        # feature claim their device on first login after deploy, so an
+        # alt on the same phone cannot beat them to it.
+        if q1("SELECT id FROM referral_credits WHERE referrer_id=? LIMIT 1",
+              (user_id,)):
+            register_device_reward(user_id, "existing_rewards")
+    except Exception:
+        pass  # device recording must never break auth/trading
+
+
+def _user_device(user_id):
+    ensure_schema()
+    return q1("SELECT id,device_hash,fingerprint_hash,device_whitelisted "
+              "FROM users WHERE id=?", (user_id,))
+
+
+def _device_hashes(row):
+    if not row:
+        return []
+    return [h for h in (row.get("device_hash"), row.get("fingerprint_hash"))
+            if h]
+
+
+def device_reward_blocked(user_id):
+    """True when this device already claimed rewards under another account."""
+    if user_id in ADMIN_IDS:
+        return False
+    row = _user_device(user_id)
+    if not row or row.get("device_whitelisted"):
+        return False
+    hashes = _device_hashes(row)
+    if not hashes:
+        return False
+    marks = ",".join("?" * len(hashes))
+    return bool(q1(
+        f"SELECT user_id FROM device_reward_claims "
+        f"WHERE device_hash IN ({marks}) AND user_id<>? LIMIT 1",
+        (*hashes, user_id)))
+
+
+def check_device_reward(user_id):
+    if device_reward_blocked(user_id):
+        raise ValueError(DEVICE_REWARD_MSG)
+
+
+def register_device_reward(user_id, kind):
+    """Claim this device for rewards under user_id (first claimer wins)."""
+    check_device_reward(user_id)
+    if user_id in ADMIN_IDS:
+        return
+    row = _user_device(user_id)
+    if not row or row.get("device_whitelisted"):
+        return  # whitelisted accounts never lock the device for others
+    for h in _device_hashes(row):
+        db.execute("INSERT OR IGNORE INTO device_reward_claims"
+                   "(device_hash,user_id,kind,created_at) VALUES(?,?,?,?)",
+                   (h, user_id, str(kind or "")[:32], int(time.time())))
+
+
+def referral_same_device(seller_id, referrer_id):
+    """No referral bonus when invite + referrer are on the same device."""
+    if not referrer_id or referrer_id in ADMIN_IDS:
+        return False
+    seller = _device_hashes(_user_device(seller_id))
+    if not seller:
+        return False
+    if set(seller) & set(_device_hashes(_user_device(referrer_id))):
+        return True
+    marks = ",".join("?" * len(seller))
+    return bool(q1(
+        f"SELECT user_id FROM device_reward_claims "
+        f"WHERE device_hash IN ({marks}) AND user_id=? LIMIT 1",
+        (*seller, referrer_id)))
+
+
+def admin_device_action(user_id, action):
+    """Dashboard: whitelist/unwhitelist a user, or reset their device."""
+    ensure_schema()
+    target = int(user_id or 0)
+    if target <= 0 or not q1("SELECT id FROM users WHERE id=?", (target,)):
+        raise ValueError("User not found — they must /start the bot first.")
+    if action == "whitelist":
+        db.execute("UPDATE users SET device_whitelisted=1 WHERE id=?", (target,))
+    elif action == "unwhitelist":
+        db.execute("UPDATE users SET device_whitelisted=0 WHERE id=?", (target,))
+    elif action == "reset":
+        db.execute("UPDATE users SET device_hash='',fingerprint_hash='',"
+                   "device_seen_at=0 WHERE id=?", (target,))
+        db.execute("DELETE FROM device_reward_claims WHERE user_id=?", (target,))
+    else:
+        raise ValueError("Unknown device action.")
+    row = _user_device(target)
+    return {"ok": True, "user_id": target, "action": action,
+            "device_whitelisted": bool(row and row.get("device_whitelisted"))}
 
 # ---------------- editable texts + payment details (admin dashboard) ----------------
 # Stored in settings (text_terms/text_privacy/text_welcome/text_reminder,
@@ -652,6 +791,7 @@ def start_task(uid, task_id):
         if existing["status"] == "credited":
             raise ValueError("You already completed this task — one claim per user.")
         return task_public(t, uid)
+    check_device_reward(uid)  # one rewards account per device
     _, rowcount, _ = db.execute(
         "UPDATE tasks SET completed_count=completed_count+1 WHERE id=? "
         "AND active=1 AND (max_completions=0 OR completed_count<max_completions)",
@@ -676,11 +816,21 @@ def settle_due_task_claims(now=None):
              "WHERE c.status='verifying' AND c.verify_at<=?", (now,))
     credited = 0
     for c in rows:
+        if device_reward_blocked(c["user_id"]):
+            # second account on a rewards-claimed device: no credit, free spot
+            _, rowcount, _ = db.execute(
+                "UPDATE task_claims SET status='blocked' "
+                "WHERE id=? AND status='verifying'", (c["id"],))
+            if rowcount:
+                db.execute("UPDATE tasks SET completed_count="
+                           "MAX(completed_count-1,0) WHERE id=?", (c["task_id"],))
+            continue
         _, rowcount, _ = db.execute(
             "UPDATE task_claims SET status='credited',credited_at=? "
             "WHERE id=? AND status='verifying'", (now, c["id"]))
         if not rowcount:
             continue
+        register_device_reward(c["user_id"], "task")
         db.execute("INSERT INTO referral_credits(referrer_id,order_id,amount_usd,created_at)"
                    " VALUES(?,?,?,?)",
                    (c["user_id"], f"TASK-{c['task_id']}", c["reward_usd"], now))
@@ -1540,6 +1690,7 @@ def claim_red_packet(user_id, code):
     if q1("SELECT id FROM red_packet_claims WHERE packet_id=? AND user_id=?",
           (p["id"], user_id)):
         raise ValueError("You already claimed this red packet.")
+    check_device_reward(user_id)  # one rewards account per device
     shares = json.loads(p["shares"] or "[]")
     # atomic claim slot: only succeeds while claimed_count is unchanged/full check
     _, rowcount, _ = db.execute(
@@ -1557,6 +1708,7 @@ def claim_red_packet(user_id, code):
         raise ValueError("You already claimed this red packet.")
     db.execute("UPDATE red_packets SET claimed_total=claimed_total+? WHERE id=?",
                (amount, p["id"]))
+    register_device_reward(user_id, "red_packet")
     db.execute("INSERT INTO referral_credits(referrer_id,order_id,amount_usd,created_at)"
                " VALUES(?,?,?,?)", (user_id, f"RP-{code}", amount, int(time.time())))
     return {"code": code, "amount_usd": amount, "balance_usd": wallet_balance(user_id),
@@ -1573,8 +1725,18 @@ def admin_section(name):
     """Heavy dashboard lists, fetched only when Admin opens that section."""
     ensure_schema()
     if name == "users":
-        rows = q("SELECT id,username,first_name,banned,restricted,joined_at "
-                 "FROM users ORDER BY joined_at DESC LIMIT 200")
+        rows = q(
+            "SELECT id,username,first_name,banned,restricted,joined_at,"
+            "device_hash,fingerprint_hash,device_whitelisted,"
+            "((device_hash<>'' OR fingerprint_hash<>'') AND EXISTS("
+            " SELECT 1 FROM users u2 WHERE u2.id<>users.id AND ("
+            "  (users.device_hash<>'' AND u2.device_hash=users.device_hash) OR"
+            "  (users.fingerprint_hash<>'' AND "
+            "   u2.fingerprint_hash=users.fingerprint_hash)))) AS device_shared,"
+            "EXISTS(SELECT 1 FROM device_reward_claims c WHERE c.user_id<>users.id"
+            " AND (c.device_hash=users.device_hash"
+            "      OR c.device_hash=users.fingerprint_hash)) AS device_reward_blocked "
+            "FROM users ORDER BY joined_at DESC LIMIT 200")
         trust = trust_profiles_bulk([r["id"] for r in rows])
         testers = tester_ids()
         users = [{"id": r["id"], "username": r["username"],
@@ -1582,6 +1744,13 @@ def admin_section(name):
                   "restricted": bool(r.get("restricted")),
                   "joined_at": r["joined_at"],
                   "is_tester": r["id"] in testers,
+                  "has_device": bool(r.get("device_hash") or
+                                     r.get("fingerprint_hash")),
+                  "device_hash_short": (r.get("device_hash") or
+                                        r.get("fingerprint_hash") or "")[:8],
+                  "device_shared": bool(r.get("device_shared")),
+                  "device_reward_blocked": bool(r.get("device_reward_blocked")),
+                  "device_whitelisted": bool(r.get("device_whitelisted")),
                   **trust.get(r["id"], {})} for r in rows]
         return {"section": "users", "users": users,
                 "users_trust": users[:50]}
@@ -1626,7 +1795,8 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers",
+                         "Content-Type, Authorization, X-Device-Hash, X-Fingerprint-Hash")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         self.wfile.write(body)
@@ -1672,6 +1842,8 @@ class handler(BaseHTTPRequestHandler):
         if not user:
             return self._json({"error": "unauthorised"}, 401)
         uid = user["id"]
+        record_device(uid, self.headers.get("X-Device-Hash", ""),
+                      self.headers.get("X-Fingerprint-Hash", ""), current=user)
         if path == "/api/me":
             settle_due_task_claims()
             return self._json({
@@ -1845,9 +2017,15 @@ class handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         data = self._body()
         if path == "/api/auth/nonce":
+            ensure_schema()
             nonce = secrets.token_urlsafe(24)
-            db.execute("INSERT INTO app_nonces(nonce_hash,created_at,expires_at) VALUES(?,?,?)",
-                       (_hash(nonce), int(time.time()), int(time.time()) + NONCE_TTL))
+            db.execute("INSERT INTO app_nonces(nonce_hash,created_at,expires_at,"
+                       "device_hash,fingerprint_hash) VALUES(?,?,?,?,?)",
+                       (_hash(nonce), int(time.time()), int(time.time()) + NONCE_TTL,
+                        _clean_device_hash(data.get("device_hash") or
+                                           self.headers.get("X-Device-Hash", "")),
+                        _clean_device_hash(data.get("fingerprint_hash") or
+                                           self.headers.get("X-Fingerprint-Hash", ""))))
             return self._json({"nonce": nonce,
                                "link": f"https://t.me/{BOT_USERNAME}?start=app_{nonce}"})
         if path == "/api/auth/poll":
@@ -1867,10 +2045,21 @@ class handler(BaseHTTPRequestHandler):
                        " VALUES(?,?,?,?)",
                        (_hash(token), row["user_id"], int(time.time()),
                         int(time.time()) + SESSION_TTL))
+            record_device(row["user_id"],
+                          data.get("device_hash") or row.get("device_hash") or
+                          self.headers.get("X-Device-Hash", ""),
+                          data.get("fingerprint_hash") or
+                          row.get("fingerprint_hash") or
+                          self.headers.get("X-Fingerprint-Hash", ""))
             return self._json({"token": token})
         user = self._user()
         if not user:
             return self._json({"error": "unauthorised"}, 401)
+        record_device(user["id"],
+                      data.get("device_hash") or
+                      self.headers.get("X-Device-Hash", ""),
+                      data.get("fingerprint_hash") or
+                      self.headers.get("X-Fingerprint-Hash", ""), current=user)
         if user["banned"] and user["id"] not in ADMIN_IDS:
             return self._json({"error": "banned"}, 403)
         uid = user["id"]
@@ -2019,11 +2208,13 @@ class handler(BaseHTTPRequestHandler):
                 raise ValueError("Amount above your balance.")
             if method not in ("bsc", "mpesa") or not detail:
                 raise ValueError("Choose BSC USDT or M-Pesa and enter the detail.")
+            check_device_reward(uid)  # one rewards account per device
             wid = "WD-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
             fee = round(amount * 0.05, 4)
             db.execute("INSERT INTO withdrawals(id,user_id,amount_usd,fee_usd,method,detail,"
                        "status,created_at) VALUES(?,?,?,?,?,?,?,?)",
                        (wid, uid, amount, fee, method, detail, "pending", int(time.time())))
+            register_device_reward(uid, "withdraw")
             queue("withdraw_notify", {"withdrawal_id": wid, "user_id": uid,
                                       "username": user["username"], "amount_usd": amount,
                                       "fee_usd": fee,
@@ -2267,6 +2458,9 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/admin/payment-details":
             return self._json({"ok": True,
                                "payment_details": save_payment_details(data)})
+        if path == "/api/admin/device":
+            return self._json(admin_device_action(
+                data.get("user_id"), str(data.get("action", ""))))
         if path == "/api/admin/restrict":
             ensure_schema()
             target = int(data.get("user_id") or 0)
