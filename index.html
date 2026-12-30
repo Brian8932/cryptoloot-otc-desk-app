@@ -1334,9 +1334,7 @@ async function adminResetText(key){ try{
  }catch(e){ toast('❌ '+e.message); } }
 function discountText(t){
   if (!t || t.token_type!=='market') return '';
-  const eff = (t.effective_discount_pct!==null && t.effective_discount_pct!==undefined)
-    ? t.effective_discount_pct
-    : ((rates||[]).find(r=>r.symbol===t.symbol)||{}).effective_discount_pct;
+  const eff = t.effective_discount_pct;
   const effTxt = (eff!==null && eff!==undefined) ? ` (≈${Number(eff).toFixed(2)}%)` : '';
   return t.discount_type==='kes'
     ? ` · market −KSh ${t.discount_value}${effTxt} / +KSh ${t.discount_value}`
