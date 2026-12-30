@@ -35,6 +35,8 @@ ESCROW_ACTIVE = ("awaiting_counterparty", "awaiting_admin", "awaiting_payment",
                  "proof_submitted", "funded", "completed", "disputed")
 ESCROW_BSC = os.environ.get("CLOTD_ESCROW_BSC", "0x43594ab1cc1eae018c14ae3bddba2c842621d057")
 ESCROW_MPESA = os.environ.get("CLOTD_ESCROW_MPESA", "0716236360")
+BUY_BSC = os.environ.get("CLOTD_BUY_BSC", ESCROW_BSC)
+BUY_MPESA = os.environ.get("CLOTD_BUY_MPESA", ESCROW_MPESA)
 ADVERTISE_BSC = "0x43594ab1cc1eae018c14ae3bddba2c842621d057"
 ADVERTISE_MIN_USERS = 250
 ADVERTISE_PRICE_PER_USER = 0.04
@@ -45,7 +47,8 @@ IMAGE_MAX_BYTES = 500 * 1024
 
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
-1. Buy-only desk. You sell assets to the desk. The desk does not sell to users and holds no user balances.
+1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
+1b. 🛒 Buy from Desk: buy prices are the desk buy price plus a spread (default 25%, shown in the app before you order) — e.g. desk buys SDA at KSh 2.3, desk sells SDA at KSh 2.875. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
 2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Market-priced assets (PI, WLD, SLC) and ATOK especially. Conversion: $1 = KSh __USD_KES__. SLC is priced from the live SLC/USDT market price and the desk pays KSh 105 per $1 worth of SLC (e.g. SLC worth $2 pays KSh 210). Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
@@ -175,6 +178,11 @@ def ensure_schema():
         "ALTER TABLE advertisements ADD COLUMN task_id INTEGER",
         "ALTER TABLE advertisements ADD COLUMN max_completions INTEGER DEFAULT 0",
         "ALTER TABLE advertisements ADD COLUMN reward_per_user REAL DEFAULT 0.02",
+        "ALTER TABLE orders ADD COLUMN direction TEXT DEFAULT 'sell'",
+        "ALTER TABLE orders ADD COLUMN liquidity_reserved INTEGER DEFAULT 0",
+        "CREATE TABLE IF NOT EXISTS buy_liquidity("
+        "symbol TEXT PRIMARY KEY, cap_amount REAL DEFAULT 0,"
+        "buy_price_usd REAL DEFAULT 0, updated_at INTEGER)",
     ):
         try:
             db.execute(ddl)
@@ -548,6 +556,104 @@ def price_display(tok):
     return fmt_price(p) + " each" if p else "rate updating"
 
 
+# ---------------- buy-from-desk (sell side, mirrors bot.py) ----------------
+def buy_spread_pct():
+    try:
+        return float(setting("buy_spread_pct", "25"))
+    except Exception:
+        return 25.0
+
+
+def _trim_num(v, dp=4):
+    return f"{v:,.{dp}f}".rstrip("0").rstrip(".") or "0"
+
+
+def price_short(tok):
+    pricing = tok.get("pricing") or "usd"
+    if pricing == "tiered_kes":
+        try:
+            rates = [float(r) for _, r in json.loads(tok.get("tiers") or "[]")]
+        except Exception:
+            rates = []
+        if rates:
+            lo, hi = min(rates), max(rates)
+            return (f"KSh {lo:g} per $1" if lo == hi
+                    else f"KSh {lo:g}–{hi:g} per $1")
+        return "rate updating"
+    if tok.get("symbol") == "SLC":
+        return f"KSh {SLC_KES_PER_USD:g} per $1 worth"
+    if pricing == "market":
+        return f"market −{(tok.get('discount_pct') or 0):g}%"
+    return price_display(tok)
+
+
+def buy_unit_price_usd(tok):
+    q = quote(tok, max(float(tok.get("min_amount") or 0), 1))
+    if q is None:
+        return None
+    return q["price_usd"] * (1 + buy_spread_pct() / 100.0)
+
+
+def buy_price_display(tok):
+    unit = buy_unit_price_usd(tok)
+    if unit is None:
+        return "rate updating"
+    return f"KSh {_trim_num(unit * USD_KES)} (≈{fmt_usd_equiv(unit * USD_KES)}) each"
+
+
+def buy_quote(tok, amount):
+    q = quote(tok, amount)
+    if q is None:
+        return None
+    mult = 1 + buy_spread_pct() / 100.0
+    return {"price_usd": q["price_usd"] * mult,
+            "total_usd": q["total_usd"] * mult,
+            "total_kes": q["total_kes"] * mult,
+            "display": buy_price_display(tok),
+            "spread_pct": buy_spread_pct()}
+
+
+def buy_liquidity_map():
+    ensure_schema()
+    try:
+        return {r["symbol"]: float(r["cap_amount"] or 0)
+                for r in q("SELECT * FROM buy_liquidity")}
+    except Exception:
+        return {}
+
+
+def buy_asset_public(t, liq=None):
+    stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
+    in_stock = stock > 0 and t["category"] != "soon"
+    return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
+            "liquidity": stock, "in_stock": in_stock,
+            "stock_status": "in_stock" if in_stock else "out_of_stock",
+            "buy_price_display": buy_price_display(t) if in_stock else "🔜 Coming soon / out of stock",
+            "buy_price_usd": buy_unit_price_usd(t) if in_stock else None,
+            "min_amount": t["min_amount"], "max_amount": t["max_amount"]}
+
+
+def buy_assets_public():
+    liq = buy_liquidity_map()
+    return [buy_asset_public(t, liq) for t in live_tokens()]
+
+
+def restore_buy_liquidity(order):
+    if not order or (order.get("direction") or "sell") != "buy" \
+            or not order.get("liquidity_reserved"):
+        return False
+    _, rowcount, _ = db.execute(
+        "UPDATE orders SET liquidity_reserved=0 WHERE id=? AND liquidity_reserved=1",
+        (order["id"],))
+    if rowcount:
+        db.execute("INSERT INTO buy_liquidity(symbol,cap_amount,buy_price_usd,updated_at)"
+                   " VALUES(?,?,0,?) ON CONFLICT(symbol) DO UPDATE SET"
+                   " cap_amount=cap_amount+excluded.cap_amount,"
+                   " updated_at=excluded.updated_at",
+                   (order["symbol"], order["amount"], int(time.time())))
+    return bool(rowcount)
+
+
 def get_token(symbol):
     return q1("SELECT * FROM tokens WHERE symbol=?", (symbol,))
 
@@ -558,7 +664,8 @@ def live_tokens():
 
 def token_public(t):
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
-            "price_display": price_display(t), "min_amount": t["min_amount"],
+            "price_display": price_display(t), "price_short": price_short(t),
+            "min_amount": t["min_amount"],
             "max_amount": t["max_amount"],
             "deposit_info": (t.get("deposit_info") or "").replace("<code>", "").replace("</code>", ""),
             "deposit_copy": deposit_copy(t.get("deposit_info"))}
@@ -780,6 +887,10 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/rates":
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
                                "tokens": [token_public(t) for t in live_tokens()]})
+        if path == "/api/buy":
+            return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
+                               "spread_pct": buy_spread_pct(),
+                               "assets": buy_assets_public()})
         if path == "/api/orders":
             return self._json({"orders": q(
                 "SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC LIMIT 30",
@@ -852,6 +963,7 @@ class handler(BaseHTTPRequestHandler):
                 "red_packets": packets,
                 "escrow": escrow_public(active_escrow(), next(iter(ADMIN_IDS), 0)),
                 "buy_liquidity": q("SELECT * FROM buy_liquidity ORDER BY symbol"),
+                "buy_spread_pct": buy_spread_pct(),
                 "advertise": advertise_state(),
                 "pending_ads": q("SELECT id,user_id,title,link,description,proof,"
                                  "cost_usd,users_at_submit,status,created_at,max_completions,"
@@ -934,6 +1046,68 @@ class handler(BaseHTTPRequestHandler):
                                "deposit_info": token_public(t)["deposit_info"],
                                "deposit_copy": token_public(t)["deposit_copy"],
                                "expiry_minutes": ORDER_EXPIRY_MIN})
+        if path in ("/api/buy/quote", "/api/buy/orders"):
+            ensure_schema()
+            t = get_token(str(data.get("symbol", "")).upper())
+            amount = float(data.get("amount") or 0)
+            if not t or not t["active"] or t["category"] == "soon":
+                raise ValueError("Asset not available to buy.")
+            if amount <= 0:
+                raise ValueError("Enter an amount above 0.")
+            if t["min_amount"] and amount < t["min_amount"]:
+                raise ValueError(f"Minimum is {t['min_amount']:g} {t['symbol']}.")
+            stock = buy_liquidity_map().get(t["symbol"], 0)
+            if stock <= 0:
+                raise ValueError(f"{t['symbol']} is out of stock right now.")
+            if amount > stock:
+                raise ValueError(f"Only {stock:g} {t['symbol']} in stock right now.")
+            qq = buy_quote(t, amount)
+            if qq is None:
+                raise ValueError("Rate updating — try again shortly.")
+            if path == "/api/buy/quote":
+                return self._json({"symbol": t["symbol"], "amount": amount,
+                                   "stock": stock, **qq})
+            method = str(data.get("pay_method", ""))
+            detail = str(data.get("receive_detail", "")).strip()
+            if method not in ("mpesa", "usdt"):
+                raise ValueError("Choose M-Pesa or USDT (BSC) to pay.")
+            if not detail:
+                raise ValueError("Enter the wallet / UID / address to receive the asset.")
+            _, rowcount, _ = db.execute(
+                "UPDATE buy_liquidity SET cap_amount=cap_amount-?,updated_at=? "
+                "WHERE symbol=? AND cap_amount>=?",
+                (amount, int(time.time()), t["symbol"], amount))
+            if not rowcount:
+                raise ValueError(f"{t['symbol']} just went out of stock — try a smaller amount.")
+            oid = "CL-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+            try:
+                db.execute("INSERT INTO orders(id,user_id,symbol,amount,price_usd,total_usd,total_kes,"
+                           "payout_method,payout_detail,status,created_at,direction,liquidity_reserved)"
+                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                           (oid, uid, t["symbol"], amount, qq["price_usd"], qq["total_usd"],
+                            qq["total_kes"], method, detail, "awaiting_deposit",
+                            int(time.time()), "buy"))
+            except Exception:
+                db.execute("UPDATE buy_liquidity SET cap_amount=cap_amount+? WHERE symbol=?",
+                           (amount, t["symbol"]))
+                raise
+            pay_info = (f"Pay KSh {qq['total_kes']:,.2f} via M-Pesa to {BUY_MPESA}"
+                        if method == "mpesa" else
+                        f"Pay ${qq['total_usd']:,.2f} USDT (BSC / BEP20) to {BUY_BSC}")
+            queue("buy_order_notify", {"order_id": oid, "amount": amount,
+                                       "symbol": t["symbol"],
+                                       "total_kes": qq["total_kes"],
+                                       "total_usd": qq["total_usd"],
+                                       "user_id": uid, "username": user["username"],
+                                       "pay_method": method, "receive_detail": detail})
+            return self._json({"order_id": oid, "direction": "buy",
+                               "total_usd": qq["total_usd"], "total_kes": qq["total_kes"],
+                               "display": qq["display"], "amount": amount,
+                               "symbol": t["symbol"], "pay_method": method,
+                               "pay_info": pay_info,
+                               "pay_copy": BUY_MPESA if method == "mpesa" else BUY_BSC,
+                               "receive_detail": detail,
+                               "expiry_minutes": ORDER_EXPIRY_MIN})
         if path == "/api/orders/proof":
             ensure_schema()
             oid = str(data.get("order_id", ""))
@@ -962,6 +1136,8 @@ class handler(BaseHTTPRequestHandler):
             if not rowcount:
                 raise ValueError("Order cannot be cancelled now.")
             # auto-clear any unpaid credit tied to the cancelled order
+            _ord = q1("SELECT * FROM orders WHERE id=?", (oid,))
+            restore_buy_liquidity(_ord)
             db.execute("DELETE FROM referral_credits WHERE order_id=? AND paid_out=0", (oid,))
             db.execute("UPDATE orders SET referral_paid=0 WHERE id=?", (oid,))
             queue("order_cancelled", {"order_id": oid, "user_id": uid,
@@ -1242,6 +1418,12 @@ class handler(BaseHTTPRequestHandler):
                             f"{int(time.time())}-{uid}")
             return self._json({"ok": True, "user_id": target,
                                "trust": trust_profile(target)})
+        if path == "/api/admin/buy-spread":
+            pct = float(data.get("spread_pct"))
+            if not (0 <= pct <= 200):
+                raise ValueError("Spread must be 0–200%.")
+            set_setting("buy_spread_pct", pct)
+            return self._json({"ok": True, "buy_spread_pct": buy_spread_pct()})
         if path == "/api/admin/buy-liquidity":
             sym = str(data.get("symbol", "")).upper()
             if not get_token(sym):
