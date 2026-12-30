@@ -18,8 +18,8 @@ button{border:0;border-radius:12px;padding:13px;font-size:15px;font-weight:600;c
 .btn{background:linear-gradient(135deg,var(--orange),var(--orange2));color:#fff}
 .btn2{background:var(--card2);color:var(--text);border:1px solid var(--line)}
 .btn-red{background:#3a1d1d;color:#ff8a7a}.btn-green{background:#173a26;color:#5eeaa0}
-.row{display:flex;gap:10px}.row>*{flex:1}
-input,select,textarea{width:100%;background:var(--card2);border:1px solid var(--line);color:var(--text);
+.row{display:flex;gap:10px}.row>*{flex:1;min-width:0}
+input,select,textarea{width:100%;min-width:0;background:var(--card2);border:1px solid var(--line);color:var(--text);
 border-radius:12px;padding:12px;font-size:15px;margin-bottom:10px}
 label{font-size:13px;color:var(--muted);display:block;margin-bottom:5px}
 .header{display:flex;align-items:center;gap:12px;margin-bottom:12px}
@@ -58,6 +58,15 @@ display:none;z-index:20;white-space:pre-wrap}
 .mono{font-family:monospace;word-break:break-all;background:var(--card2);border-radius:10px;padding:10px;font-size:13px}
 pre{white-space:pre-wrap;font-size:13px;line-height:1.5}
 .hidden{display:none!important}
+.statgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:10px}
+.stat b{display:block;font-size:18px}.stat span{font-size:11px;color:var(--muted)}
+#adminBody details{border-top:1px solid var(--line);padding:6px 0}
+#adminBody summary{font-size:15px;font-weight:700;padding:8px 2px;cursor:pointer;list-style:none}
+#adminBody summary::-webkit-details-marker{display:none}
+#adminBody summary::after{content:' ▾';color:var(--muted)}
+#adminBody details[open] summary::after{content:' ▴'}
+.proofimg{max-width:100%;border-radius:12px;margin:8px 0}
 #splash{position:fixed;inset:0;background:var(--bg);z-index:50;display:flex;flex-direction:column;
 align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px}
 #splash img{width:130px;height:130px;border-radius:50%;box-shadow:0 8px 32px rgba(255,122,0,.4)}
@@ -807,9 +816,15 @@ async function withdraw(){
   }catch(e){ toast('❌ '+e.message); }
 }
 /* ---------- Admin ---------- */
+const ADMIN_DRAFT_IDS=['bcMsg','newSym','newName','newType','newPrice','newCurrency','newMin','newMarketId','newDeposit','taskTitle','taskLink','taskReward','taskMax','taskDesc','trustUserId','trustDelta','admUserId','rpPool','rpMax','rpMode','rpNewCode','rpExpiry'];
 async function loadAdmin(){
+  const drafts={};
+  document.querySelectorAll('#adminBody input,#adminBody textarea,#adminBody select')
+    .forEach(el=>{ if (el.id) drafts[el.id]=el.value; });
   const d = await api('/api/admin/overview').catch(e=>({error:e.message}));
   if (d.error) return $('adminBody').textContent = d.error;
+  window._adminTokens = d.tokens || [];
+  window._adminData = d;
   const orders = d.pending_orders.map(o => `<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b>
     ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br>
     <span class="small">${o.direction==='buy' ? 'paid via '+esc(o.payout_method)+' · send asset to '+esc(o.payout_detail) : esc(o.payout_method)+' → '+esc(o.payout_detail)}<br>Proof: ${esc(o.proof)}</span></span></div>
@@ -822,9 +837,45 @@ async function loadAdmin(){
   $('adminBody').innerHTML = `
     <div class="row"><button class="${d.desk_open?'btn-red':'btn-green'}" onclick="adminDesk(${!d.desk_open})">
       ${d.desk_open?'🔴 Close desk':'🟢 Open desk'}</button></div>
-    <p class="small" style="margin:10px 0">Users ${d.ledger.users} · Paid orders ${d.ledger.paid_count} ·
-    $${d.ledger.paid_usd.toFixed(2)} / KSh ${d.ledger.paid_kes.toFixed(2)} paid out · Testers: ${d.testers.join(', ')||'none'}</p>
+    <div class="statgrid">
+      <div class="stat"><b>${d.stats?d.stats.users:d.ledger.users}</b><span>👥 Users</span></div>
+      <div class="stat"><b>${d.stats?d.stats.orders_today:0}</b><span>🧾 Orders today</span></div>
+      <div class="stat"><b>${d.stats?d.stats.orders_pending:0} / ${d.stats?d.stats.orders_awaiting:0}</b><span>⏳ Pending / awaiting deposit</span></div>
+      <div class="stat"><b>${d.stats?d.stats.withdrawals_pending:0}</b><span>🏧 Withdrawals pending</span></div>
+      <div class="stat"><b>${d.stats&&d.stats.escrow_status?esc(d.stats.escrow_status):'none'}</b><span>🤝 Escrow</span></div>
+      <div class="stat"><b>${d.stats?d.stats.support_open:0}</b><span>🆘 Support open</span></div>
+      <div class="stat"><b>$${d.stats?d.stats.revenue.total_est_usd.toFixed(2):'0.00'}</b><span>💵 Revenue/fees est. (escrow $${d.stats?d.stats.revenue.escrow_fees_usd.toFixed(2):0} · withdraw $${d.stats?d.stats.revenue.withdrawal_fees_usd.toFixed(2):0} · ads $${d.stats?d.stats.revenue.advertise_commission_usd.toFixed(2):0} · spread ~$${d.stats?d.stats.revenue.buy_spread_est_usd.toFixed(2):0})</span></div>
+      <div class="stat"><b>${d.ledger.paid_count}</b><span>✅ Paid orders · $${d.ledger.paid_usd.toFixed(2)} / KSh ${d.ledger.paid_kes.toFixed(2)}</span></div>
+    </div>
+    <p class="small">Desk ${d.desk_open?'🟢 OPEN':'🔴 CLOSED'} · Testers: ${d.testers.join(', ')||'none'}${d.queued_actions?` · ⏳ ${d.queued_actions} queued action(s)`:''}</p>
+    <div class="row" style="margin-top:8px"><button class="btn2" onclick="loadAdmin()">↻ Refresh dashboard</button></div>
     <h3>Pending orders</h3>${orders || '<p class="muted">None 🎉</p>'}
+    ${(d.awaiting_orders||[]).length ? `<h3 style="margin-top:14px">⏳ Awaiting deposit / proof (${d.awaiting_orders.length})</h3>` +
+      d.awaiting_orders.map(o=>`<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br><span class="small">user ${o.user_id} · waiting for deposit + proof — no action yet</span></span></div>`).join('') : ''}
+    <h3 style="margin-top:14px">🏧 Pending withdrawals</h3>
+    ${(d.pending_withdrawals||[]).map(w=>`<div class="rate"><span><b>${esc(w.id)}</b> pay $${(Number(w.amount_usd)-Number(w.fee_usd||0)).toFixed(2)} <span class="small">(gross $${Number(w.amount_usd).toFixed(2)} − 5% fee $${Number(w.fee_usd||0).toFixed(2)})</span><br><span class="small">user ${w.user_id} · ${esc(w.method)} → ${esc(w.detail)}</span></span></div>
+      <div class="row" style="margin-bottom:8px">
+      <button class="btn-green" onclick="adminWithdrawal('${esc(w.id)}','paid')">✅ Paid</button>
+      <button class="btn-red" onclick="adminWithdrawal('${esc(w.id)}','rejected')">❌ Reject</button></div>`).join('') || '<p class="muted">None 🎉</p>'}
+    <h3 style="margin-top:14px">🧾 All orders (${(d.orders_all||[]).length})</h3>
+    <select id="orderFilter" onchange="renderAdminOrders()">
+      ${['all','pending_review','awaiting_deposit','paid','rejected','cancelled','expired']
+        .map(f=>`<option value="${f}" ${f===(window._orderFilter||'all')?'selected':''}>${f==='all'?'All statuses':f}</option>`).join('')}
+    </select>
+    <div id="adminOrdersAll"></div>
+    <h3 style="margin-top:14px">🆘 Support inbox (${d.stats?d.stats.support_open:0} open)</h3>
+    <div id="adminSupport">${(d.support_messages||[]).map(m=>`<div class="rate" style="flex-direction:column;align-items:stretch">
+      <span>${m.status==='open'?'🟠':'✅'} <b>@${esc(m.username||m.user_id)}</b> <span class="small">id ${m.user_id} · ${esc(m.source||'')} · ${new Date(m.created_at*1000).toLocaleString()}</span><br>${esc(m.message)}
+      ${m.reply_text?`<br><span class="small">↩️ You: ${esc(m.reply_text)}</span>`:''}</span>
+      <textarea id="supReply-${m.id}" rows="2" placeholder="Reply to @${esc(m.username||m.user_id)}…"></textarea>
+      <button class="btn2" onclick="adminSupportReply(${m.id})">💬 Send reply</button></div>`).join('')
+      || '<p class="muted">No support messages yet.</p>'}</div>
+    <h3 style="margin-top:14px">👥 Users (${(d.users||[]).length})</h3>
+    <input id="userSearch" placeholder="🔎 Search username / name / ID" oninput="renderAdminUsers()">
+    <div class="row"><input id="trustUserId" type="number" placeholder="User ID (tap a user)">
+      <input id="trustDelta" type="number" placeholder="Trust +/- points"></div>
+    <button class="btn2" onclick="adminTrust()">🛡 Adjust trust</button>
+    <div id="adminUsers" style="margin-top:8px"></div>
     <h3 style="margin-top:14px">🧧 Create red packet</h3>
     <div class="row"><input id="rpPool" type="number" placeholder="Pool $" value="2">
       <input id="rpMax" type="number" placeholder="Max users 1-10" value="10"></div>
@@ -872,9 +923,11 @@ async function loadAdmin(){
           : `<button class="btn-green" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','show')">👀 Show</button>`}
         </span></div>`;}).join('')}
     <h3 style="margin-top:14px">📊 Edit rate</h3>
-    <select id="admSymbol">${d.tokens.map(t=>`<option>${esc(t.symbol)}</option>`).join('')}</select>
-    <div class="row"><input id="admKes" type="number" placeholder="KSh each">
-      <input id="admUsd" type="number" placeholder="USD each"></div>
+    <select id="admSymbol" onchange="adminRateChange()">${d.tokens.map(t=>`<option value="${esc(t.symbol)}" ${t.symbol===(window._rateSymbol||'')?'selected':''}>${esc(t.symbol)}</option>`).join('')}</select>
+    <p class="small" id="rateCurrent"></p>
+    <div class="row"><input id="admKes" type="number" step="any" placeholder="KSh each">
+      <input id="admUsd" type="number" step="any" placeholder="USD each"></div>
+    <p class="small">Fill ONE box only — the current rate is prefilled. Saving refreshes the dashboard.</p>
     <button class="btn2" onclick="adminRate()">Save rate</button>
     <h3 style="margin-top:14px">🛒 Buy from Desk — unlisted spread & stock</h3>
     <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK). PI/WLD/SLC sell at market +5%; exchange USDT &amp; USDC at live USD/KES. Stock grows automatically when you mark a sell-to-desk order Paid (+amount you bought). Reserved on buy order, restored on cancel/reject, deducted when a buy order is paid. Save stock only to correct/set a starting amount.</p>
@@ -891,9 +944,17 @@ async function loadAdmin(){
       seller receives $${Number(d.escrow.seller_receives_usd ?? (d.escrow.amount_usd-d.escrow.fee_usd)).toFixed(2)} ·
       refund buyer $${Number(d.escrow.refund_usd ?? d.escrow.amount_usd).toFixed(2)} · ${esc(d.escrow.status)}</p>
       <div class="row" style="flex-wrap:wrap">
-      ${['accept','reject','funded','release','refund'].map(a=>
-        `<button class="btn2" onclick="adminEscrow('${esc(d.escrow.id)}','${a}')">${a}</button>`).join('')}</div>`
+      ${({awaiting_admin:[['accept','✅ Accept'],['reject','❌ Reject']],
+          awaiting_payment:[['funded','🔒 Money received'],['reject','❌ Not received']],
+          proof_submitted:[['funded','🔒 Money received'],['reject','❌ Not received']],
+          funded:[['release','💸 Release to seller'],['refund','↩️ Refund buyer']],
+          completed:[['release','💸 Release to seller'],['refund','↩️ Refund buyer']],
+          disputed:[['release','💸 Release to seller'],['refund','↩️ Refund buyer']]})[d.escrow.status]
+        ?.map(([a,label])=>`<button class="btn2" onclick="adminEscrow('${esc(d.escrow.id)}','${a}')">${label}</button>`).join('')
+        || '<span class="small">Waiting for the other person to join — no admin action yet.</span>'}</div>`
       : '<p class="muted">No active escrow.</p>'}
+    ${(d.escrows_recent||[]).length?'<p class="small" style="margin-top:8px">Recent: '+
+      d.escrows_recent.slice(0,8).map(e=>esc(e.id)+' '+esc(e.status)+' $'+Number(e.amount_usd).toFixed(2)).join(' · ')+'</p>':''}
     <h3 style="margin-top:14px">📣 Advertise (${d.advertise.users}/${d.advertise.min_users} users · ${d.advertise.open?'OPEN':'CLOSED'})</h3>
     <div class="row">
       <button class="btn2" onclick="adminAdToggle('auto')">Auto (250+)</button>
@@ -902,6 +963,8 @@ async function loadAdmin(){
     ${(d.pending_ads||[]).map(a=>`<div class="rate"><span><b>#${a.id} ${esc(a.title)}</b>
       $${Number(a.cost_usd).toFixed(2)} · user ${a.user_id}${a.has_screenshot?' · 📸 payment screenshot':''}<br>
       <span class="small">${esc(a.description)}<br>${esc(a.link)}<br>Proof: ${esc(a.proof)}</span></span></div>
+      <div id="adproof-${a.id}"></div>
+      ${a.has_screenshot?`<button class="btn2" style="margin-bottom:8px" onclick="adminAdProof(${a.id})">📸 View payment screenshot</button>`:''}
       <div class="row" style="margin-bottom:8px">
       <button class="btn-green" onclick="adminAd(${a.id},true)">✅ Approve & create task</button>
       <button class="btn-red" onclick="adminAd(${a.id},false)">❌ Reject</button></div>`).join('')
@@ -917,39 +980,140 @@ async function loadAdmin(){
       <input id="taskMax" type="number" placeholder="Max (0=∞)" value="0"></div>
     <input id="taskDesc" placeholder="Short description (optional)">
     <button class="btn" onclick="adminTaskCreate()">🎯 Add task</button>
-    <h3 style="margin-top:14px">🛡 Trust scores (recent users)</h3>
-    ${(d.users_trust||[]).slice(0,15).map(u=>`<div class="rate"><span>@${esc(u.username||u.id)} (${u.id})${u.banned?' 🚫':''}</span>
-      <span>🛡 ${u.trust}/1000 · Lv.${u.level} ${esc(u.level_name)}</span></div>`).join('')}
-    <div class="row" style="margin-top:8px"><input id="trustUserId" type="number" placeholder="User ID">
-      <input id="trustDelta" type="number" placeholder="+/- points"></div>
-    <button class="btn2" onclick="adminTrust()">Adjust trust</button>
-    <h3 style="margin-top:14px">📢 Broadcast announcement (bot DM, pinned 6h)</h3>
-    <textarea id="bcMsg" rows="3" placeholder="Announcement text…"></textarea>
-    <button class="btn" onclick="adminBroadcast()">Send to all users</button>
-    <h3 style="margin-top:14px">👤 Ban / tester</h3>
-    <input id="admUserId" type="number" placeholder="Telegram user ID">
-    <div class="row"><button class="btn-red" onclick="adminBan(true)">Ban</button>
-      <button class="btn2" onclick="adminBan(false)">Unban</button></div>
-    <div class="row" style="margin-top:8px"><button class="btn2" onclick="adminTester(true)">Add tester</button>
-      <button class="btn2" onclick="adminTester(false)">Remove tester</button></div>`;
+    `;
   window._buyLiquidity = d.buy_liquidity || [];
+  Object.keys(drafts).forEach(id=>{ if ($(id) && drafts[id] !== '') $(id).value=drafts[id]; });
+  renderAdminOrders(); renderAdminUsers(); collapseAdmin();
   setNewTokenStatus(window._newTokenStatus || 'soon');
   newTokenTypeHint();
   adminStockChange();
+  adminRateChange();
 }
-async function adminDesk(open){ await api('/api/admin/desk',{open}); toast(open?'🟢 Desk OPEN':'🔴 Desk CLOSED'); start(); }
-async function adminOrder(id,decision){ await api('/api/admin/orders/decide',{order_id:id,decision});
-  toast('Order '+id+' → '+decision); loadAdmin(); }
+function collapseAdmin(){
+  const body=$('adminBody'); if(!body) return;
+  window._admOpen = window._admOpen || {};
+  [...body.querySelectorAll('h3')].forEach((h,i)=>{
+    const det=document.createElement('details');
+    const key=h.textContent.replace(/[0-9]/g,'').trim();
+    det.dataset.key=key;
+    const sum=document.createElement('summary'); sum.textContent=h.textContent;
+    det.appendChild(sum);
+    h.replaceWith(det);
+    let n=det.nextSibling;
+    while(n && !(n.nodeType===1 && n.tagName==='H3')){
+      const next=n.nextSibling; det.appendChild(n); n=next; }
+    det.open = key in window._admOpen ? window._admOpen[key]
+      : /Pending orders|Support inbox/.test(key);
+    det.addEventListener('toggle',()=>{ window._admOpen[key]=det.open; });
+  });
+}
+function renderAdminOrders(){
+  const el=$('adminOrdersAll'); if(!el) return;
+  const f=$('orderFilter') ? $('orderFilter').value : (window._orderFilter||'all');
+  window._orderFilter=f;
+  const rows=((window._adminData||{}).orders_all||[])
+    .filter(o=>f==='all'||o.status===f);
+  el.innerHTML = rows.map(o=>`<div class="rate" style="flex-direction:column;align-items:stretch">
+    <span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)}
+    $${Number(o.total_usd).toFixed(2)} · <b>${esc(o.status)}</b><br>
+    <span class="small">user ${o.user_id} · ${new Date(o.created_at*1000).toLocaleString()} ·
+    ${esc(o.payout_method||'')} → ${esc(o.payout_detail||'')}<br>Proof: ${esc(o.proof||'—')}</span></span>
+    <div id="proof-${esc(o.id)}"></div>
+    <div class="row">
+    ${o.has_proof_image?`<button class="btn2" onclick="adminProof('${esc(o.id)}')">📸 View proof</button>`:''}
+    ${o.status==='pending_review'?`<button class="btn-green" onclick="adminOrder('${esc(o.id)}','paid')">✅ Paid</button>
+    <button class="btn-red" onclick="adminOrder('${esc(o.id)}','rejected')">❌ Reject</button>`:''}
+    </div></div>`).join('') || '<p class="muted">No orders with this status.</p>';
+}
+async function adminProof(id){ try{
+  const r=await api('/api/admin/orders/proof',{order_id:id});
+  const el=$('proof-'+id);
+  if (el) el.innerHTML = r.image_b64
+    ? `<img class="proofimg" src="data:${esc(r.image_mime)};base64,${r.image_b64}">`
+    : '<p class="small">No screenshot — text proof only.</p>';
+ }catch(e){ toast('❌ '+e.message); } }
+function renderAdminUsers(){
+  const el=$('adminUsers'); if(!el) return;
+  const q=($('userSearch')?$('userSearch').value:'').trim().toLowerCase();
+  const rows=((window._adminData||{}).users||[]).filter(u=>!q ||
+    String(u.id).includes(q) || (u.username||'').toLowerCase().includes(q) ||
+    (u.first_name||'').toLowerCase().includes(q)).slice(0,50);
+  el.innerHTML = rows.map(u=>`<div class="rate" style="flex-direction:column;align-items:stretch">
+    <span><b>@${esc(u.username||u.id)}</b> ${esc(u.first_name||'')} <span class="small">id ${u.id}
+    ${u.banned?'· 🚫 banned':''}${u.is_tester?'· 🧪 tester':''}</span><br>
+    <span class="small">🛡 ${u.trust}/1000 · Lv.${u.level} ${esc(u.level_name)}</span></span>
+    <div class="row" style="flex-wrap:wrap">
+      <button class="btn2" onclick="document.getElementById('trustUserId').value=${u.id};toast('User ${u.id} selected for trust adjust')">🛡 Trust</button>
+      <button class="${u.banned?'btn-green':'btn-red'}" onclick="adminBanUser(${u.id},${u.banned?'false':'true'})">${u.banned?'✅ Unban':'🚫 Ban'}</button>
+      <button class="btn2" onclick="adminTesterUser(${u.id},${u.is_tester?'false':'true'})">${u.is_tester?'🧪 Remove tester':'🧪 Add tester'}</button>
+    </div></div>`).join('') || '<p class="muted">No users match.</p>';
+}
+async function adminBanUser(uid,ban){ try{
+  const r=await api('/api/admin/ban',{user_id:uid,ban});
+  adminQueued(r, ban?'🚫 Banned '+uid:'✅ Unbanned '+uid);
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminTesterUser(uid,add){ try{
+  const r=await api('/api/admin/testers',{user_id:uid,add});
+  if (r.queued) adminQueued(r);
+  else { toast('🧪 Testers: '+((r.testers||[]).join(', ')||'none')); loadAdmin(); }
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminAdProof(id){ try{
+  const r=await api('/api/admin/ads/proof',{ad_id:id});
+  const el=$('adproof-'+id);
+  if (el) el.innerHTML = r.image_b64
+    ? `<img class="proofimg" src="data:${esc(r.image_mime)};base64,${r.image_b64}">`
+    : '<p class="small">No screenshot attached.</p>';
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminSupportReply(id){ try{
+  const box=$('supReply-'+id);
+  if (!box || !box.value.trim()) return toast('❌ Type the reply first.');
+  const r=await api('/api/admin/support/reply',{message_id:id,message:box.value.trim()});
+  box.value='';
+  adminQueued(r,'💬 Reply sent to user '+r.user_id);
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminDesk(open){ try{ await api('/api/admin/desk',{open});
+  toast(open?'🟢 Desk OPEN':'🔴 Desk CLOSED'); start(); }catch(e){ toast('❌ '+e.message); } }
+function adminQueued(r, doneMsg){
+  if (r && r.queued){ toast('⏳ Queued — the bot applies it within seconds, dashboard refreshes.');
+    setTimeout(loadAdmin, 6000); }
+  else { toast(doneMsg); loadAdmin(); }
+}
+async function adminOrder(id,decision){ try{
+  const r=await api('/api/admin/orders/decide',{order_id:id,decision});
+  adminQueued(r, 'Order '+id+' → '+decision); }catch(e){ toast('❌ '+e.message); } }
+async function adminWithdrawal(id,decision){ try{
+  const r=await api('/api/admin/withdrawals/decide',{withdrawal_id:id,decision});
+  adminQueued(r, 'Withdrawal '+id+' → '+decision); }catch(e){ toast('❌ '+e.message); } }
 async function adminRP(){ try{ const r=await api('/api/admin/redpackets',
   {pool_usd:parseFloat($('rpPool').value),max_users:parseInt($('rpMax').value),
    mode:$('rpMode').value,code:$('rpNewCode').value,
    expiry_hours:$('rpExpiry').value?parseFloat($('rpExpiry').value):null});
-  toast('🧧 Red packet '+r.packet.code+' created'); loadAdmin();
+  toast('🧧 Red packet '+r.packet.code+' created'); $('rpNewCode').value=''; loadAdmin();
  }catch(e){ toast('❌ '+e.message); } }
-async function adminRate(){ const body={symbol:$('admSymbol').value};
-  if ($('admKes').value) body.price_kes=parseFloat($('admKes').value);
-  if ($('admUsd').value) body.price_usd=parseFloat($('admUsd').value);
-  await api('/api/admin/rates',body); toast('✅ Rate saved'); loadRates(); }
+function adminRateChange(){
+  const sel=$('admSymbol'); if (!sel) return;
+  window._rateSymbol = sel.value;
+  const t=(window._adminTokens||[]).find(x=>x.symbol===sel.value);
+  if (!t) return;
+  if ($('rateCurrent')) $('rateCurrent').textContent =
+    'Current '+t.symbol+': '+(t.price_display||'')+' · pricing '+(t.pricing||'') +
+    (t.pricing==='market' ? ' — ⚠️ saving a rate here replaces market pricing with your fixed price.' :
+     t.pricing==='tiered_kes' ? ' — ⚠️ saving a KSh rate replaces the tiers with one flat rate.' : '');
+  if ($('admKes')) $('admKes').value = (t.pricing==='kes'||t.pricing==='tiered_kes') && t.price_kes ? t.price_kes : '';
+  if ($('admUsd')) $('admUsd').value = t.pricing==='usd' && t.price_usd ? t.price_usd : '';
+}
+async function adminRate(){ try{
+  const kes=$('admKes').value, usd=$('admUsd').value;
+  if (kes && usd) return toast('❌ Fill ONE box only (KSh or USD), clear the other.');
+  if (!kes && !usd) return toast('❌ Enter a KSh or USD rate first.');
+  const body={symbol:$('admSymbol').value};
+  if (kes) body.price_kes=parseFloat(kes);
+  if (usd) body.price_usd=parseFloat(usd);
+  if (!(body.price_kes>0) && !(body.price_usd>0)) return toast('❌ Rate must be above 0.');
+  window._rateSymbol = body.symbol;
+  await api('/api/admin/rates',body);
+  toast('✅ Rate saved for '+body.symbol); loadAdmin(); loadRates(); loadBuy();
+ }catch(e){ toast('❌ '+e.message); } }
 function setNewTokenStatus(st){
   window._newTokenStatus = st;
   const soon=$('newStatusSoon'), live=$('newStatusLive');
@@ -974,6 +1138,7 @@ async function adminAddToken(){
     min_amount:parseFloat($('newMin').value||0),
     deposit:$('newDeposit').value.trim(), market_id:$('newMarketId').value.trim()});
     toast('✅ '+r.token.symbol+' added — '+(r.token.status==='live'?'🟢 LIVE':'🔜 Coming soon'));
+    ['newSym','newName','newPrice','newMin','newMarketId','newDeposit'].forEach(id=>{ if ($(id)) $(id).value=''; });
     loadAdmin(); loadRates(); loadBuy();
   }catch(e){ toast('❌ '+e.message); } }
 async function adminTokenStatus(sym,action){
@@ -989,37 +1154,62 @@ function adminStockChange(){
     'Current stock for ' + sel.value + ': ' + cur + ' (auto-adds when you buy from a user and mark Paid; deducts when a buy order is paid, restored on cancel/reject)';
   if ($('liqCap')) $('liqCap').value = cur;
 }
-async function adminLiquidity(){ const sym = $('stockSymbol').value;
+async function adminLiquidity(){ try{ const sym = $('stockSymbol').value;
+  if ($('liqCap').value==='' || !(parseFloat($('liqCap').value)>=0))
+    return toast('❌ Enter the stock amount for '+sym+' (0 = out of stock).');
   await api('/api/admin/buy-liquidity',
-  {symbol:sym,cap_amount:parseFloat($('liqCap').value||0),
-   buy_price_usd:0}); toast('✅ Buy stock saved for '+sym); loadAdmin(); loadBuy(); loadRates(); }
+  {symbol:sym,cap_amount:parseFloat($('liqCap').value),
+   buy_price_usd:0}); toast('✅ Buy stock saved for '+sym); loadAdmin(); loadBuy(); loadRates();
+ }catch(e){ toast('❌ '+e.message); } }
 async function adminBuySpread(){ try{ const r=await api('/api/admin/buy-spread',
   {spread_pct:parseFloat($('buySpread').value)});
   toast('✅ Buy spread = '+r.buy_spread_pct+'%'); loadAdmin(); loadBuy();
  }catch(e){ toast('❌ '+e.message); } }
-async function adminEscrow(id,action){ await api('/api/admin/escrow/decide',{escrow_id:id,action});
-  toast('Escrow '+id+' → '+action); loadAdmin(); }
-async function adminAd(id,approve){ await api('/api/admin/advertise/decide',{ad_id:id,approve});
-  toast(approve?'📣 Advert approved — task created, users notified in bot DM.':'❌ Advert rejected.'); loadAdmin(); }
-async function adminAdToggle(override){ const r=await api('/api/admin/advertise/toggle',{override});
-  toast('📣 Advertise: '+(r.advertise.open?'OPEN':'CLOSED')+' ('+r.advertise.users+' users)'); loadAdmin(); }
+async function adminEscrow(id,action){ try{
+  const r=await api('/api/admin/escrow/decide',{escrow_id:id,action});
+  adminQueued(r, 'Escrow '+id+' → '+action); }catch(e){ toast('❌ '+e.message); } }
+async function adminAd(id,approve){ try{
+  const r=await api('/api/admin/advertise/decide',{ad_id:id,approve});
+  adminQueued(r, approve?'📣 Advert approved — task created, users notified in bot DM.':'❌ Advert rejected.');
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminAdToggle(override){ try{
+  const r=await api('/api/admin/advertise/toggle',{override});
+  toast('📣 Advertise: '+(r.advertise.open?'OPEN':'CLOSED')+' ('+r.advertise.users+' users)'); loadAdmin();
+ }catch(e){ toast('❌ '+e.message); } }
 async function adminTaskCreate(){ try{ const r=await api('/api/admin/tasks',
   {title:$('taskTitle').value, link:$('taskLink').value,
    reward_usd:parseFloat($('taskReward').value), max_completions:parseInt($('taskMax').value||0),
    description:$('taskDesc').value});
-  toast('🎯 Task #'+r.task.id+' live'); loadAdmin(); }catch(e){ toast('❌ '+e.message); } }
-async function adminTaskToggle(id,active){ await api('/api/admin/tasks/toggle',{task_id:id,active:!!active});
-  toast('🎯 Task '+id+' '+(active?'enabled':'disabled')); loadAdmin(); }
-async function adminTrust(){ try{ const r=await api('/api/admin/trust',
+  toast('🎯 Task #'+r.task.id+' live'); $('taskTitle').value=''; $('taskLink').value=''; $('taskDesc').value=''; loadAdmin(); }catch(e){ toast('❌ '+e.message); } }
+async function adminTaskToggle(id,active){ try{
+  await api('/api/admin/tasks/toggle',{task_id:id,active:!!active});
+  toast('🎯 Task '+id+' '+(active?'enabled':'disabled')); loadAdmin();
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminTrust(){ try{
+  if (!(parseInt($('trustUserId').value)>0)) return toast('❌ Enter the user ID first.');
+  if (!parseFloat($('trustDelta').value)) return toast('❌ Enter trust points (+/-), not 0.');
+  const r=await api('/api/admin/trust',
   {user_id:parseInt($('trustUserId').value), delta:parseFloat($('trustDelta').value)});
   toast('🛡 User '+r.user_id+' trust now '+r.trust.trust+'/1000'); loadAdmin();
  }catch(e){ toast('❌ '+e.message); } }
-async function adminBroadcast(){ const r=await api('/api/admin/broadcast',{message:$('bcMsg').value});
-  toast(r.queued ? '📢 Announcement queued — the bot will send + pin it within seconds.' : `📢 Sent to ${r.sent}/${r.total} users`); $('bcMsg').value=''; }
-async function adminBan(ban){ await api('/api/admin/ban',{user_id:parseInt($('admUserId').value),ban});
-  toast(ban?'🚫 Banned':'✅ Unbanned'); }
-async function adminTester(add){ const r=await api('/api/admin/testers',
-  {user_id:parseInt($('admUserId').value),add}); toast('🧪 Testers: '+(r.testers.join(', ')||'none')); }
+async function adminBroadcast(){ try{
+  if (!$('bcMsg').value.trim()) return toast('❌ Type the announcement first.');
+  const r=await api('/api/admin/broadcast',{message:$('bcMsg').value});
+  toast(r.queued ? '📢 Announcement queued — the bot will send + pin it within seconds.' : `📢 Sent to ${r.sent}/${r.total} users`); $('bcMsg').value='';
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminBan(ban){ try{
+  const uid=parseInt($('admUserId').value);
+  if (!(uid>0)) return toast('❌ Enter the Telegram user ID first.');
+  const r=await api('/api/admin/ban',{user_id:uid,ban});
+  adminQueued(r, ban?'🚫 Banned '+uid:'✅ Unbanned '+uid);
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminTester(add){ try{
+  const uid=parseInt($('admUserId').value);
+  if (!(uid>0)) return toast('❌ Enter the Telegram user ID first.');
+  const r=await api('/api/admin/testers',{user_id:uid,add});
+  if (r.queued) adminQueued(r);
+  else { toast('🧪 Testers: '+((r.testers||[]).join(', ')||'none')); loadAdmin(); }
+ }catch(e){ toast('❌ '+e.message); } }
 function showConnect(){ $('splashSpin').classList.add('hidden'); $('auth').classList.remove('hidden'); }
 setTimeout(()=>{ if (token) start(); else showConnect(); }, 1600);
 </script>
