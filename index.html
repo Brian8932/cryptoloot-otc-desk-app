@@ -86,8 +86,18 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
 .support-corner{text-align:right;font-size:11px;line-height:1.35;color:var(--muted);flex:0 0 auto}
 .support-corner b{color:var(--text);font-size:11px}
 .scroll-box{max-height:340px;overflow-y:auto;overscroll-behavior:contain;
-scrollbar-width:thin;padding-right:2px}
+-webkit-overflow-scrolling:touch;scrollbar-width:thin;padding-right:4px}
 .scroll-box.expanded{max-height:70vh}
+/* Long lists/text scroll inside their own box instead of stretching
+   the page: users, admin lists, Terms/Privacy, rates, tasks. */
+.scroll-tall{max-height:460px}
+.scroll-text{max-height:300px}
+/* Home action buttons: each its own colour, like Sell (orange). */
+.btn-buy{background:linear-gradient(135deg,#15803d,#22c55e);color:#fff}
+.btn-advertise{background:linear-gradient(135deg,#6d28d9,#a855f7);color:#fff}
+.btn-accounts{background:linear-gradient(135deg,#f5f5f7,#d8d8de);color:#141417}
+.btn-buy .small,.btn-advertise .small{color:rgba(255,255,255,.88)}
+.btn-accounts .small{color:#4b4b52}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .card-head h3{margin:0}
 .view-more{width:auto;flex:0 0 auto;padding:6px 12px;border-radius:99px;
@@ -141,7 +151,7 @@ pre{overflow-wrap:anywhere}
     </div>
     <div class="row">
       <button class="btn" onclick="showSell()">💰 Sell to Desk</button>
-      <button class="btn2" onclick="go('buy')">🛒 Buy from Desk<br><span class="small">In-stock assets · quote shows price</span></button>
+      <button class="btn-buy" onclick="go('buy')">🛒 Buy from Desk<br><span class="small">In-stock assets · quote shows price</span></button>
     </div>
     <div class="card" style="margin-top:12px">
       <h3>🧧 Red Packet</h3>
@@ -150,10 +160,10 @@ pre{overflow-wrap:anywhere}
       <button class="btn" style="flex:0 0 110px" onclick="claimRP()">Claim</button></div>
     </div>
     <div class="row">
-      <button class="btn2" onclick="go('advertise')">📣 Advertise<br><span class="small">Tasks for your group / socials</span></button>
-      <button class="btn2" onclick="openLink('https://t.me/Bitmaxie')">🔑 Sell Accounts<br><span class="small">LinkedIn · Tinder — DM @Bitmaxie</span></button>
+      <button class="btn-advertise" onclick="go('advertise')">📣 Advertise<br><span class="small">Tasks for your group / socials</span></button>
+      <button class="btn-accounts" onclick="openLink('https://t.me/Bitmaxie')">🔑 Sell Accounts<br><span class="small">LinkedIn · Tinder — DM @Bitmaxie</span></button>
     </div>
-    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy</h3><div id="rates"></div>
+    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy</h3><div class="scroll-box scroll-tall" id="rates"></div>
       <p class="small" id="ratesNote" style="margin-top:8px"></p></div>
   </section>
 
@@ -247,7 +257,7 @@ pre{overflow-wrap:anywhere}
       <h3 style="margin:0">🎯 Tasks — earn extra</h3>
       <button class="refresh-icon" onclick="loadTasks()" aria-label="Refresh tasks" title="Refresh tasks">↻</button></div>
       <p class="muted" style="margin-bottom:8px">Complete a task, wait ~5 minutes for verification, reward credits to your wallet. One claim per task, first come first served.</p>
-      <div id="taskBody">Loading…</div></div>
+      <div class="scroll-box" id="taskBody">Loading…</div></div>
   </section>
 
   <!-- WALLET -->
@@ -279,8 +289,8 @@ pre{overflow-wrap:anywhere}
       <p class="muted" style="margin-bottom:10px">Replies come in the bot DM. Include your order ID if it's about an order. Never send PIN/OTP/seed phrase.</p>
       <textarea id="supportMsg" rows="3" placeholder="Type your message…"></textarea>
       <button class="btn" onclick="sendSupport()">Send to support</button></div>
-    <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre id="terms">Loading…</pre></div>
-    <div class="card"><h3>🔒 Privacy Policy</h3><pre id="privacy">Loading…</pre></div>
+    <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre class="scroll-box scroll-text" id="terms">Loading…</pre></div>
+    <div class="card"><h3>🔒 Privacy Policy</h3><pre class="scroll-box scroll-text" id="privacy">Loading…</pre></div>
   </section>
   <!-- ADMIN (admin account only; button/page never shown to users) -->
   <section class="tab" id="tab-admin">
@@ -979,28 +989,22 @@ async function loadAdmin(){
     </div>
     <p class="small">Desk ${d.desk_open?'🟢 OPEN':'🔴 CLOSED'} · Testers: ${d.testers.join(', ')||'none'}${d.queued_actions?` · ⏳ ${d.queued_actions} queued action(s)`:''}</p>
     <div class="row" style="margin-top:8px"><button class="btn2" onclick="loadAdmin()">↻ Refresh dashboard</button></div>
-    <h3>Pending orders</h3>${orders || '<p class="muted">None 🎉</p>'}
+    <h3>Pending orders</h3><div class="scroll-box">${orders || '<p class="muted">None 🎉</p>'}</div>
     ${(d.awaiting_orders||[]).length ? `<h3 style="margin-top:14px">⏳ Awaiting deposit / proof (${d.awaiting_orders.length})</h3>` +
-      d.awaiting_orders.map(o=>`<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br><span class="small">user ${o.user_id} · waiting for deposit + proof — no action yet</span></span></div>`).join('') : ''}
+      '<div class="scroll-box">' + d.awaiting_orders.map(o=>`<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br><span class="small">user ${o.user_id} · waiting for deposit + proof — no action yet</span></span></div>`).join('') + '</div>' : ''}
     <h3 style="margin-top:14px">🏧 Pending withdrawals</h3>
-    ${(d.pending_withdrawals||[]).map(w=>`<div class="rate"><span><b>${esc(w.id)}</b> pay $${(Number(w.amount_usd)-Number(w.fee_usd||0)).toFixed(2)} <span class="small">(gross $${Number(w.amount_usd).toFixed(2)} − 5% fee $${Number(w.fee_usd||0).toFixed(2)})</span><br><span class="small">user ${w.user_id} · ${esc(w.method)} → ${esc(w.detail)}</span></span></div>
+    <div class="scroll-box">${(d.pending_withdrawals||[]).map(w=>`<div class="rate"><span><b>${esc(w.id)}</b> pay $${(Number(w.amount_usd)-Number(w.fee_usd||0)).toFixed(2)} <span class="small">(gross $${Number(w.amount_usd).toFixed(2)} − 5% fee $${Number(w.fee_usd||0).toFixed(2)})</span><br><span class="small">user ${w.user_id} · ${esc(w.method)} → ${esc(w.detail)}</span></span></div>
       <div class="row" style="margin-bottom:8px">
       <button class="btn-green" onclick="adminWithdrawal('${esc(w.id)}','paid')">✅ Paid</button>
-      <button class="btn-red" onclick="adminWithdrawal('${esc(w.id)}','rejected')">❌ Reject</button></div>`).join('') || '<p class="muted">None 🎉</p>'}
+      <button class="btn-red" onclick="adminWithdrawal('${esc(w.id)}','rejected')">❌ Reject</button></div>`).join('') || '<p class="muted">None 🎉</p>'}</div>
     <h3 style="margin-top:14px">🧾 All orders</h3>
     <select id="orderFilter" onchange="renderAdminOrders()">
       ${['all','pending_review','awaiting_deposit','paid','rejected','cancelled','expired']
         .map(f=>`<option value="${f}" ${f===(window._orderFilter||'all')?'selected':''}>${f==='all'?'All statuses':f}</option>`).join('')}
     </select>
-    <div id="adminOrdersAll"><p class="muted">Open this section to load orders…</p></div>
+    <div class="scroll-box scroll-tall" id="adminOrdersAll"><p class="muted">Open this section to load orders…</p></div>
     <h3 style="margin-top:14px">🆘 Support inbox (${d.stats?d.stats.support_open:0} open)</h3>
-    <div id="adminSupport"><p class="muted">Loading support inbox…</p></div>
-    <h3 style="margin-top:14px">👥 Users</h3>
-    <input id="userSearch" placeholder="🔎 Search username / name / ID" oninput="renderAdminUsers()">
-    <div class="row"><input id="trustUserId" type="number" placeholder="User ID (tap a user)">
-      <input id="trustDelta" type="number" placeholder="Trust +/- points"></div>
-    <button class="btn2" onclick="adminTrust()">🛡 Adjust trust</button>
-    <div id="adminUsers" style="margin-top:8px"><p class="muted">Open this section to load users…</p></div>
+    <div class="scroll-box scroll-tall" id="adminSupport"><p class="muted">Loading support inbox…</p></div>
     <h3 style="margin-top:14px">🏦 My addresses & UIDs</h3>
     <p class="small">Escrow hold, Buy-from-Desk payment and Advertise payment details. Changes apply to new orders/escrows immediately. Token deposit addresses are edited per token below (✏️ Edit).</p>
     ${[['escrow_mpesa','🤝 Escrow M-Pesa number'],['escrow_bsc','🤝 Escrow USDT BSC address'],
@@ -1011,16 +1015,16 @@ async function loadAdmin(){
         <button class="btn2" style="flex:0 0 64px" data-copy="${esc((d.payment_details||{})[k]||'')}" onclick="copyText(this.dataset.copy,'Copied')">📋 Copy</button></div>`).join('')}
     <button class="btn" onclick="adminSavePayment()">💾 Save addresses</button>
     <p class="small" style="margin-top:10px"><b>🏦 Exchange UIDs</b> (internal transfer — sellers send USDT here):</p>
-    ${d.tokens.filter(t=>t.token_type==='exchange').map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.name)}</b><br>
+    <div class="scroll-box">${d.tokens.filter(t=>t.token_type==='exchange').map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.name)}</b><br>
       <span class="small">UID: <b>${esc(t.deposit_copy||'⚠️ not set')}</b><br>${esc(t.deposit_info||'')}</span></span>
       ${t.deposit_copy?`<button class="btn2" style="padding:7px 10px" data-copy="${esc(t.deposit_copy)}" onclick="copyText(this.dataset.copy,'${esc(t.name)} UID copied')">📋 Copy UID</button>`:''}
       <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button></div>`).join('')
-      || '<p class="muted">No exchange tokens yet — add one below as Exchange USDT.</p>'}
+      || '<p class="muted">No exchange tokens yet — add one below as Exchange USDT.</p>'}</div>
     <p class="small" style="margin-top:10px">Other token deposit destinations (sellers send here):</p>
-    ${d.tokens.filter(t=>t.token_type!=='exchange').map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b><br>
+    <div class="scroll-box scroll-tall">${d.tokens.filter(t=>t.token_type!=='exchange').map(t=>`<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b><br>
       <span class="small">${esc(t.deposit_info||'⚠️ not set')}</span></span>
       ${t.deposit_copy?`<button class="btn2" style="padding:7px 10px" data-copy="${esc(t.deposit_copy)}" onclick="copyText(this.dataset.copy,'${esc(t.symbol)} deposit copied')">📋 Copy</button>`:''}
-      <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button></div>`).join('')}
+      <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button></div>`).join('')}</div>
     <h3 style="margin-top:14px">✏️ Edit texts</h3>
     <p class="small">Terms & Privacy show in the app (Wallet page) and bot. Welcome placeholders: {name} {status} {desk_name} {support_hours}. Daily reminder sends 08:00 EAT when desk is open. Reset restores the built-in default.</p>
     ${[['terms','📜 Terms & Conditions'],['privacy','🔒 Privacy Policy'],
@@ -1037,7 +1041,7 @@ async function loadAdmin(){
       <input id="rpNewCode" placeholder="Code"></div>
     <input id="rpExpiry" type="number" placeholder="Expiry hours (optional)">
     <button class="btn" onclick="adminRP()">Create red packet</button>
-    <div id="adminPackets" style="margin-top:8px">${packets}</div>
+    <div class="scroll-box" id="adminPackets" style="margin-top:8px">${packets}</div>
     <h3 style="margin-top:14px">🪙 Add new token / exchange USDT</h3>
     <p class="small">Works for Sell + Buy. Unlisted sells at buy price + spread; market/listed at market ± its discount (PI −KSh 2, WLD −KSh 5, others −5% unless you set % or flat KSh below); exchange USDT &amp; stable/USDC sell at live USD/KES. Add as Coming soon now, open live later below.</p>
     <div class="row"><input id="newSym" placeholder="Symbol e.g. NEW1 / USDT-KRAKEN" style="text-transform:uppercase">
@@ -1075,7 +1079,7 @@ async function loadAdmin(){
     </div>
     <button class="btn" onclick="adminAddToken()">➕ Add token</button>
     <h3 style="margin-top:14px">🪙 Tokens — live / coming soon / hide</h3>
-    ${d.tokens.map(t=>{const l=(d.buy_liquidity||[]).find(x=>x.symbol===t.symbol);
+    <div class="scroll-box scroll-tall">${d.tokens.map(t=>{const l=(d.buy_liquidity||[]).find(x=>x.symbol===t.symbol);
       const state = !t.active ? '🙈 hidden' : (t.status==='soon' ? '🔜 coming soon' : '🟢 live');
       return `<div class="rate"><span>${coinIcon(t.symbol)} <b>${esc(t.symbol)}</b> ${esc(t.name)}<br>
         <span class="small">${esc(t.token_type||'')} · ${state} · stock ${l?l.cap_amount:0}${discountText(t)}</span></span>
@@ -1087,7 +1091,7 @@ async function loadAdmin(){
           ? `<button class="btn2" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','hide')">🙈 Hide</button>`
           : `<button class="btn-green" style="padding:7px 10px" onclick="adminTokenStatus('${esc(t.symbol)}','show')">👀 Show</button>`}
         <button class="btn2" style="padding:7px 10px" onclick="adminEditToken('${esc(t.symbol)}')">✏️ Edit</button>
-        </span></div>`;}).join('')}
+        </span></div>`;}).join('')}</div>
     <div id="tokenEditBox" class="hidden">
       <h3 style="margin-top:14px">✏️ Edit token <span id="editSymLabel"></span></h3>
       <div class="row"><input id="editName" placeholder="Name">
@@ -1150,13 +1154,13 @@ async function loadAdmin(){
         ?.map(([a,label])=>`<button class="btn2" onclick="adminEscrow('${esc(d.escrow.id)}','${a}')">${label}</button>`).join('')
         || '<span class="small">Waiting for the other person to join — no admin action yet.</span>'}</div>`
       : '<p class="muted">No active escrow.</p>'}
-    <div id="escrowsRecent"><p class="small" style="margin-top:8px">Recent escrows load when this section opens…</p></div>
+    <div class="scroll-box" id="escrowsRecent"><p class="small" style="margin-top:8px">Recent escrows load when this section opens…</p></div>
     <h3 style="margin-top:14px">📣 Advertise (${d.advertise.users}/${d.advertise.min_users} users · ${d.advertise.open?'OPEN':'CLOSED'})</h3>
     <div class="row">
       <button class="btn2" onclick="adminAdToggle('auto')">Auto (250+)</button>
       <button class="btn-green" onclick="adminAdToggle('open')">Force open</button>
       <button class="btn-red" onclick="adminAdToggle('closed')">Force closed</button></div>
-    ${(d.pending_ads||[]).map(a=>`<div class="rate"><span><b>#${a.id} ${esc(a.title)}</b>
+    <div class="scroll-box">${(d.pending_ads||[]).map(a=>`<div class="rate"><span><b>#${a.id} ${esc(a.title)}</b>
       $${Number(a.cost_usd).toFixed(2)} · user ${a.user_id}${a.has_screenshot?' · 📸 payment screenshot':''}<br>
       <span class="small">${esc(a.description)}<br>${esc(a.link)}<br>Proof: ${esc(a.proof)}</span></span></div>
       <div id="adproof-${a.id}"></div>
@@ -1164,18 +1168,24 @@ async function loadAdmin(){
       <div class="row" style="margin-bottom:8px">
       <button class="btn-green" onclick="adminAd(${a.id},true)">✅ Approve & create task</button>
       <button class="btn-red" onclick="adminAd(${a.id},false)">❌ Reject</button></div>`).join('')
-      || '<p class="muted">No ads awaiting review.</p>'}
+      || '<p class="muted">No ads awaiting review.</p>'}</div>
     <h3 style="margin-top:14px">🎯 Tasks</h3>
-    ${(d.tasks||[]).map(t=>`<div class="rate"><span>#${t.id} ${t.active?'🟢':'🔴'} <b>${esc(t.title)}</b>
+    <div class="scroll-box">${(d.tasks||[]).map(t=>`<div class="rate"><span>#${t.id} ${t.active?'🟢':'🔴'} <b>${esc(t.title)}</b>
       $${Number(t.reward_usd).toFixed(2)} · ${t.completed_count}/${t.max_completions||'∞'} · ${esc(t.source)}</span>
       <button class="btn2" style="flex:0 0 90px;padding:7px" onclick="adminTaskToggle(${t.id},${t.active?0:1})">${t.active?'Disable':'Enable'}</button></div>`).join('')
-      || '<p class="muted">No tasks yet.</p>'}
+      || '<p class="muted">No tasks yet.</p>'}</div>
     <label style="margin-top:10px">New task title</label><input id="taskTitle" placeholder="Follow Our TG Channel">
     <label>Link</label><input id="taskLink" placeholder="https://t.me/…">
     <div class="row"><input id="taskReward" type="number" placeholder="Reward $" value="0.01">
       <input id="taskMax" type="number" placeholder="Max (0=∞)" value="0"></div>
     <input id="taskDesc" placeholder="Short description (optional)">
     <button class="btn" onclick="adminTaskCreate()">🎯 Add task</button>
+    <h3 style="margin-top:14px">👥 Users</h3>
+    <input id="userSearch" placeholder="🔎 Search username / name / ID" oninput="renderAdminUsers()">
+    <div class="row"><input id="trustUserId" type="number" placeholder="User ID (tap a user)">
+      <input id="trustDelta" type="number" placeholder="Trust +/- points"></div>
+    <button class="btn2" onclick="adminTrust()">🛡 Adjust trust</button>
+    <div class="scroll-box scroll-tall" id="adminUsers" style="margin-top:8px"><p class="muted">Open this section to load users…</p></div>
     `;
   window._buyLiquidity = d.buy_liquidity || [];
   Object.keys(drafts).forEach(id=>{ if ($(id) && drafts[id] !== '' &&
