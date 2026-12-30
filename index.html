@@ -76,6 +76,16 @@ font-size:13px;color:var(--muted)}
 border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
 .support-corner{text-align:right;font-size:11px;line-height:1.35;color:var(--muted);flex:0 0 auto}
 .support-corner b{color:var(--text);font-size:11px}
+.scroll-box{max-height:340px;overflow-y:auto;overscroll-behavior:contain;
+scrollbar-width:thin;padding-right:2px}
+.scroll-box.expanded{max-height:70vh}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.card-head h3{margin:0}
+.view-more{width:auto;flex:0 0 auto;padding:6px 12px;border-radius:99px;
+background:var(--card2);border:1px solid var(--line);color:var(--orange2);font-size:12px}
+.chg-up{color:var(--green);font-weight:700}.chg-down{color:var(--red);font-weight:700}
+.buy-sell-at{margin:2px 0 10px;font-size:15px}
+.buy-sell-at b{color:var(--orange2)}
 </style>
 </head>
 <body>
@@ -118,7 +128,7 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
       <button class="btn2" onclick="go('advertise')">📣 Advertise<br><span class="small">Tasks for your group / socials</span></button>
       <button class="btn2" onclick="openLink('https://t.me/Bitmaxie')">🔑 Sell Accounts<br><span class="small">LinkedIn · Tinder — DM @Bitmaxie</span></button>
     </div>
-    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy At</h3><div id="rates"></div>
+    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy / We Sell</h3><div id="rates"></div>
       <p class="small" id="ratesNote" style="margin-top:8px"></p></div>
     <div class="card hidden" id="adminCard">
       <h3>👑 Admin Dashboard</h3>
@@ -166,6 +176,7 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
       <span class="muted" id="buyIconName"></span></div>
       <select id="buySymbol" onchange="updateBuyIcon()"></select>
       <label>Amount</label><input id="buyAmount" type="number" inputmode="decimal" placeholder="e.g. 500">
+      <p class="buy-sell-at" id="buySellAt">We sell at: …</p>
       <button class="btn2" onclick="getBuyQuote()">Get quote</button>
       <div id="buyQuoteBox" style="margin-top:12px"></div>
       <div id="buyPayBox" class="hidden" style="margin-top:12px">
@@ -189,12 +200,14 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
   <!-- ORDERS -->
   <section class="tab" id="tab-orders">
     <h2>🧾 My Orders</h2>
-    <div class="card" id="ordersList">Loading…</div>
-    <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre id="terms">Loading…</pre></div>
+    <div class="card"><div class="card-head"><h3>🧾 Orders</h3>
+      <button class="view-more hidden" id="ordersViewMore" onclick="toggleOrders()">View more</button></div>
+      <div class="scroll-box" id="ordersList">Loading…</div></div>
     <div class="card"><h3>🆘 Support</h3>
       <p class="muted" style="margin-bottom:10px">Replies come in the bot DM. Include your order ID if it's about an order. Never send PIN/OTP/seed phrase.</p>
       <textarea id="supportMsg" rows="3" placeholder="Type your message…"></textarea>
       <button class="btn" onclick="sendSupport()">Send to support</button></div>
+    <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre id="terms">Loading…</pre></div>
   </section>
 
   <!-- ESCROW -->
@@ -246,7 +259,9 @@ border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
         <button class="btn" onclick="withdraw()">🏧 Request withdrawal</button>
       </div>
     </div>
-    <div class="card"><h3>History</h3><div id="history">Loading…</div></div>
+    <div class="card"><div class="card-head"><h3>History</h3>
+      <button class="view-more hidden" id="historyViewMore" onclick="toggleHistory()">View more</button></div>
+      <div class="scroll-box" id="history">Loading…</div></div>
   </section>
 </div>
 
@@ -394,10 +409,15 @@ async function start(){
 }
 async function loadRates(){
   const d = await api('/api/rates'); rates = d.tokens;
-  $('rates').innerHTML = rates.map(t =>
-    `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span></span></span>
-     <span class="price">${t.category==='soon' ? '🔜 coming soon' : esc(t.price_display)}</span></div>`).join('');
-  $('ratesNote').textContent = `Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
+  $('rates').innerHTML = rates.map(t => {
+    const chg = (t.change_24h_pct === null || t.change_24h_pct === undefined) ? ''
+      : ` <span class="${t.change_24h_pct >= 0 ? 'chg-up' : 'chg-down'}">${t.change_24h_pct >= 0 ? '▲' : '▼'} ${Math.abs(t.change_24h_pct).toFixed(2)}% 24h</span>`;
+    const body = t.category==='soon' ? '🔜 coming soon'
+      : `We buy: ${esc(t.price_display)}<br>We sell: ${esc(t.sell_price_display || 'rate updating')}${t.in_stock ? ' · stock ' + t.liquidity : ' · out of stock'}`;
+    return `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span>${chg}</span></span>
+     <span class="price">${body}</span></div>`;
+  }).join('');
+  $('ratesNote').textContent = `Most traded first. We sell at desk price + ${d.spread_pct ?? 25}% spread, only where stock is available. Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
   $('sellSymbol').innerHTML = rates.filter(t=>t.category!=='soon')
     .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_short || t.price_display)}</option>`).join('');
   updateSellIcon();
@@ -408,6 +428,10 @@ function updateBuyIcon(){
   const t = buyAssets.find(r => r.symbol === $('buySymbol').value);
   $('buyIcon').innerHTML = t ? coinIcon(t.symbol) : '';
   $('buyIconName').textContent = t ? t.name + ' · stock ' + t.liquidity : '';
+  const el = $('buySellAt');
+  if (el) el.innerHTML = t && t.in_stock
+    ? 'We sell at: <b>' + esc(t.buy_price_display) + '</b> · stock ' + t.liquidity
+    : 'We sell at: <b>🔜 out of stock</b>';
 }
 async function loadBuy(){
   const d = await api('/api/buy').catch(e=>({error:e.message}));
@@ -527,12 +551,23 @@ async function claimRP(){
     $('rpCode').value='';
   }catch(e){ toast('❌ '+e.message); }
 }
-async function loadOrders(){
-  const d = await api('/api/orders').catch(e=>({orders:[],error:e.message}));
-  $('ordersList').innerHTML = d.orders.length ? d.orders.map(o =>
+let ordersExpanded = false, myOrders = [];
+function renderOrders(){
+  const shown = ordersExpanded ? myOrders : myOrders.slice(0, 5);
+  $('ordersList').innerHTML = myOrders.length ? shown.map(o =>
     `<div class="rate"><span>${o.direction==='buy'?'🛒':'💰'} <b>${esc(o.id)}</b> · ${o.amount} ${esc(o.symbol)}</span>
      <span>KSh ${Number(o.total_kes).toFixed(2)} · ${esc(o.status)}</span></div>`).join('')
     : '<span class="muted">No orders yet. Tap Sell to Desk on Home.</span>';
+  $('ordersList').classList.toggle('expanded', ordersExpanded);
+  const btn = $('ordersViewMore');
+  btn.classList.toggle('hidden', myOrders.length <= 5);
+  btn.textContent = ordersExpanded ? 'View less' : 'View more (' + myOrders.length + ')';
+}
+function toggleOrders(){ ordersExpanded = !ordersExpanded; renderOrders(); }
+async function loadOrders(){
+  const d = await api('/api/orders').catch(e=>({orders:[],error:e.message}));
+  myOrders = d.orders || [];
+  renderOrders();
   const t = await api('/api/terms').catch(()=>({terms:''}));
   $('terms').textContent = t.terms;
 }
@@ -742,15 +777,25 @@ async function startTask(id, link){
     loadTasks();
   }catch(e){ toast('❌ '+e.message); }
 }
+let historyExpanded = false, historyRows = [];
+function renderHistory(){
+  const shown = historyExpanded ? historyRows : historyRows.slice(0, 5);
+  $('history').innerHTML = shown.join('') || '<span class="muted">No history yet.</span>';
+  $('history').classList.toggle('expanded', historyExpanded);
+  const btn = $('historyViewMore');
+  btn.classList.toggle('hidden', historyRows.length <= 5);
+  btn.textContent = historyExpanded ? 'View less' : 'View more (' + historyRows.length + ')';
+}
+function toggleHistory(){ historyExpanded = !historyExpanded; renderHistory(); }
 async function loadWallet(){
   const d = await api('/api/wallet').catch(e=>({error:e.message}));
   if (d.error) return;
   $('balance').textContent = '$' + d.balance_usd.toFixed(2);
-  const hist = d.history.map(c => `<div class="rate"><span>${esc(c.order_id||'credit')}</span>
-    <span>$${Number(c.amount_usd).toFixed(3)} ${c.paid_out?'· paid out':''}</span></div>`).join('');
-  const wds = d.withdrawals.map(w => `<div class="rate"><span>🏧 ${esc(w.id)}</span>
-    <span>$${Number(w.amount_usd).toFixed(2)} · ${esc(w.status)}</span></div>`).join('');
-  $('history').innerHTML = (hist + wds) || '<span class="muted">No history yet.</span>';
+  historyRows = d.history.map(c => `<div class="rate"><span>${esc(c.order_id||'credit')}</span>
+    <span>$${Number(c.amount_usd).toFixed(3)} ${c.paid_out?'· paid out':''}</span></div>`)
+    .concat(d.withdrawals.map(w => `<div class="rate"><span>🏧 ${esc(w.id)}</span>
+    <span>$${Number(w.amount_usd).toFixed(2)} · ${esc(w.status)}</span></div>`));
+  renderHistory();
 }
 function wdPreview(){
   const a = parseFloat($('wdAmount').value);
@@ -802,9 +847,13 @@ async function loadAdmin(){
     <p class="small">Sell price = desk buy price + spread. Stock reserved on buy order, restored on cancel/reject, decremented when paid.</p>
     <div class="row"><input id="buySpread" type="number" placeholder="Spread %" value="${d.buy_spread_pct ?? 25}">
       <button class="btn2" onclick="adminBuySpread()">Save spread %</button></div>
+    <label>Stock asset</label>
+    <select id="stockSymbol" onchange="adminStockChange()">${d.tokens.map(t=>`<option value="${esc(t.symbol)}" ${t.symbol===(window._stockSymbol||'')?'selected':''}>${esc(t.symbol)} — ${esc(t.name)} · stock ${(d.buy_liquidity||[]).find(l=>l.symbol===t.symbol)?.cap_amount ?? 0}</option>`).join('')}</select>
+    <p class="small" id="stockCurrent"></p>
     <div class="row"><input id="liqCap" type="number" placeholder="Stock amount you hold">
-      <button class="btn2" onclick="adminLiquidity()">Save stock for selected asset</button></div>
-    ${(d.buy_liquidity||[]).map(l=>`<div class="rate"><span>${esc(l.symbol)}</span><span>stock ${l.cap_amount}</span></div>`).join('')}
+      <button class="btn2" onclick="adminLiquidity()">Save stock</button></div>
+    ${d.tokens.map(t=>{const l=(d.buy_liquidity||[]).find(x=>x.symbol===t.symbol);
+      return `<div class="rate"><span>${esc(t.symbol)}</span><span>stock ${l?l.cap_amount:0}</span></div>`;}).join('')}
     <h3 style="margin-top:14px">🤝 Escrow control</h3>
     ${d.escrow ? `<p class="muted">${esc(d.escrow.id)} · ${esc(d.escrow.item)} ·
       price $${Number(d.escrow.amount_usd).toFixed(2)} · fee $${Number(d.escrow.fee_usd).toFixed(2)} ·
@@ -852,6 +901,8 @@ async function loadAdmin(){
       <button class="btn2" onclick="adminBan(false)">Unban</button></div>
     <div class="row" style="margin-top:8px"><button class="btn2" onclick="adminTester(true)">Add tester</button>
       <button class="btn2" onclick="adminTester(false)">Remove tester</button></div>`;
+  window._buyLiquidity = d.buy_liquidity || [];
+  adminStockChange();
 }
 async function adminDesk(open){ await api('/api/admin/desk',{open}); toast(open?'🟢 Desk OPEN':'🔴 Desk CLOSED'); start(); }
 async function adminOrder(id,decision){ await api('/api/admin/orders/decide',{order_id:id,decision});
@@ -866,9 +917,19 @@ async function adminRate(){ const body={symbol:$('admSymbol').value};
   if ($('admKes').value) body.price_kes=parseFloat($('admKes').value);
   if ($('admUsd').value) body.price_usd=parseFloat($('admUsd').value);
   await api('/api/admin/rates',body); toast('✅ Rate saved'); loadRates(); }
-async function adminLiquidity(){ await api('/api/admin/buy-liquidity',
-  {symbol:$('admSymbol').value,cap_amount:parseFloat($('liqCap').value||0),
-   buy_price_usd:0}); toast('✅ Buy stock saved'); loadAdmin(); loadBuy(); }
+function adminStockChange(){
+  const sel = $('stockSymbol'); if (!sel) return;
+  window._stockSymbol = sel.value;
+  const l = (window._buyLiquidity || []).find(x => x.symbol === sel.value);
+  const cur = l ? l.cap_amount : 0;
+  if ($('stockCurrent')) $('stockCurrent').textContent =
+    'Current stock for ' + sel.value + ': ' + cur + ' (deducts when a buy order is paid, restored on cancel/reject)';
+  if ($('liqCap')) $('liqCap').value = cur;
+}
+async function adminLiquidity(){ const sym = $('stockSymbol').value;
+  await api('/api/admin/buy-liquidity',
+  {symbol:sym,cap_amount:parseFloat($('liqCap').value||0),
+   buy_price_usd:0}); toast('✅ Buy stock saved for '+sym); loadAdmin(); loadBuy(); loadRates(); }
 async function adminBuySpread(){ try{ const r=await api('/api/admin/buy-spread',
   {spread_pct:parseFloat($('buySpread').value)});
   toast('✅ Buy spread = '+r.buy_spread_pct+'%'); loadAdmin(); loadBuy();
