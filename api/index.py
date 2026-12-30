@@ -113,19 +113,24 @@ class Turso:
         self.base = url.replace("libsql://", "https://").rstrip("/")
         self.token = token if token is not None else os.environ.get("TURSO_AUTH_TOKEN", "")
 
-    def execute(self, sql, args=()):
+    def _pipeline(self, statements):
         if not self.base:
             raise RuntimeError("TURSO_DATABASE_URL not set")
         body = {"requests": [
-            {"type": "execute", "stmt": {"sql": sql, "args": [_arg(a) for a in args]}},
-            {"type": "close"}]}
+            {"type": "execute", "stmt": {"sql": sql,
+             "args": [_arg(a) for a in args]}}
+            for sql, args in statements] + [{"type": "close"}]}
         req = urllib.request.Request(
             self.base + "/v2/pipeline", data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json",
                      "Authorization": f"Bearer {self.token}"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.loads(r.read())
-        item = data["results"][0]
+        # 8s: Vercel Hobby kills the function at ~10s (HTTP 504) — fail
+        # fast and let callers degrade gracefully instead.
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return json.loads(r.read())
+
+    @staticmethod
+    def _result(item):
         if item.get("type") == "error":
             raise RuntimeError((item.get("error") or {}).get("message", "turso error"))
         result = (item.get("response") or {}).get("result") or {}
@@ -135,6 +140,27 @@ class Turso:
         last = result.get("last_insert_rowid")
         return rows, result.get("affected_row_count", 0) or 0, \
             int(last) if last is not None else None
+
+    def execute(self, sql, args=()):
+        return self._result(self._pipeline([(sql, tuple(args or ()))])["results"][0])
+
+    def execute_many(self, statements, tolerate=False):
+        """Many statements in ONE pipeline HTTP round-trip.
+
+        tolerate=True: per-statement errors come back as exceptions in the
+        list instead of raising (schema DDL where 'already exists' is fine).
+        """
+        data = self._pipeline([(sql, tuple(args or ()))
+                                for sql, args in statements])
+        out = []
+        for item in data["results"][:len(statements)]:
+            try:
+                out.append(self._result(item))
+            except Exception as e:
+                if not tolerate:
+                    raise
+                out.append(e)
+        return out
 
 
 db = Turso()
@@ -149,6 +175,34 @@ def q1(sql, args=()):
     return rows[0] if rows else None
 
 
+def q_many(statements, tolerate=False):
+    """Run [(sql,args),...] in one Turso pipeline round-trip when possible.
+
+    Returns list of row-lists. Falls back to sequential q() for test fakes.
+    tolerate=True: a failing statement yields [] (and is recorded in
+    q_many.errors) instead of blanking every other section.
+    """
+    q_many.errors = []
+    fn = getattr(db, "execute_many", None)
+    if fn is None:
+        out = []
+        for i, (sql, args) in enumerate(statements):
+            try:
+                out.append(q(sql, args))
+            except Exception as e:
+                if not tolerate:
+                    raise
+                q_many.errors.append((i, str(e)[:200])); out.append([])
+        return out
+    out = []
+    for i, r in enumerate(fn(statements, tolerate=tolerate)):
+        if isinstance(r, Exception):
+            q_many.errors.append((i, str(r)[:200])); out.append([])
+        else:
+            out.append(r[0])
+    return out
+
+
 def queue(kind, payload):
     db.execute("INSERT INTO admin_actions(kind,payload,status,created_at) "
                "VALUES(?,?,?,?)", (kind, json.dumps(payload), "pending", int(time.time())))
@@ -161,7 +215,7 @@ def ensure_schema():
     global _schema_done
     if _schema_done:
         return
-    for ddl in (
+    ddls = (
         "CREATE TABLE IF NOT EXISTS advertisements("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT,"
         "link TEXT, description TEXT, banner_b64 TEXT DEFAULT '',"
@@ -203,11 +257,21 @@ def ensure_schema():
         "first_name TEXT, message TEXT, source TEXT DEFAULT 'app',"
         "status TEXT DEFAULT 'open', reply_text TEXT DEFAULT '',"
         "created_at INTEGER, replied_at INTEGER)",
-    ):
-        try:
-            db.execute(ddl)
-        except Exception:
-            pass  # column already exists etc.
+    )
+    # ONE pipeline round-trip for all DDL (was ~24 sequential HTTP calls on
+    # every cold start — a big chunk of the admin-dashboard 504).
+    try:
+        fn = getattr(db, "execute_many", None)
+        if fn is not None:
+            fn([(ddl, ()) for ddl in ddls], tolerate=True)
+        else:
+            for ddl in ddls:
+                try:
+                    db.execute(ddl)
+                except Exception:
+                    pass  # column already exists etc.
+    except Exception:
+        pass
     try:
         if not q1("SELECT id FROM tasks WHERE link='https://t.me/crypto_loot001'"):
             db.execute("INSERT INTO tasks(title,description,link,reward_usd,"
@@ -225,30 +289,39 @@ def admin_stats():
     ensure_schema()
     now = int(time.time())
     day_start = now - ((now + 3 * 3600) % 86400)  # midnight EAT
-    esc_fees = q1("SELECT COALESCE(SUM(fee_usd),0) s FROM escrows "
-                  "WHERE status='released'")["s"]
-    wd_fees = q1("SELECT COALESCE(SUM(fee_usd),0) s FROM withdrawals "
-                 "WHERE status='paid'")["s"]
-    ad_comm = q1("SELECT COALESCE(SUM(cost_usd),0)/2 s FROM advertisements "
-                 "WHERE status='task_live'")["s"]
-    buy_paid = q1("SELECT COALESCE(SUM(total_usd),0) s FROM orders "
-                  "WHERE status='paid' AND direction='buy'")["s"]
+    # ONE query with subselects (was 11 sequential Turso round-trips).
+    r = q1(
+        "SELECT "
+        "(SELECT COUNT(*) FROM users) users,"
+        "(SELECT COUNT(*) FROM orders WHERE created_at>=?) orders_today,"
+        "(SELECT COUNT(*) FROM orders WHERE status='pending_review') orders_pending,"
+        "(SELECT COUNT(*) FROM orders WHERE status='awaiting_deposit') orders_awaiting,"
+        "(SELECT COUNT(*) FROM withdrawals WHERE status='pending') withdrawals_pending,"
+        "(SELECT COUNT(*) FROM support_messages WHERE status='open') support_open,"
+        "(SELECT COALESCE(SUM(fee_usd),0) FROM escrows WHERE status='released') esc_fees,"
+        "(SELECT COALESCE(SUM(fee_usd),0) FROM withdrawals WHERE status='paid') wd_fees,"
+        "(SELECT COALESCE(SUM(cost_usd),0)/2 FROM advertisements "
+        " WHERE status='task_live') ad_comm,"
+        "(SELECT COALESCE(SUM(total_usd),0) FROM orders "
+        " WHERE status='paid' AND direction='buy') buy_paid,"
+        "(SELECT status FROM escrows WHERE status IN "
+        "('awaiting_counterparty','awaiting_admin','awaiting_payment',"
+        "'proof_submitted','funded','completed','disputed') "
+        "ORDER BY created_at DESC LIMIT 1) escrow_status",
+        (day_start,)) or {}
     spread = buy_spread_pct()
+    buy_paid = r.get("buy_paid") or 0
     spread_est = buy_paid * spread / (100 + spread) if spread else 0
-    e = active_escrow()
+    esc_fees, wd_fees, ad_comm = (r.get("esc_fees") or 0, r.get("wd_fees") or 0,
+                                  r.get("ad_comm") or 0)
     return {
-        "users": q1("SELECT COUNT(*) c FROM users")["c"],
-        "orders_today": q1("SELECT COUNT(*) c FROM orders WHERE created_at>=?",
-                           (day_start,))["c"],
-        "orders_pending": q1("SELECT COUNT(*) c FROM orders "
-                             "WHERE status='pending_review'")["c"],
-        "orders_awaiting": q1("SELECT COUNT(*) c FROM orders "
-                              "WHERE status='awaiting_deposit'")["c"],
-        "withdrawals_pending": q1("SELECT COUNT(*) c FROM withdrawals "
-                                  "WHERE status='pending'")["c"],
-        "support_open": q1("SELECT COUNT(*) c FROM support_messages "
-                           "WHERE status='open'")["c"],
-        "escrow_status": e["status"] if e else None,
+        "users": r.get("users") or 0,
+        "orders_today": r.get("orders_today") or 0,
+        "orders_pending": r.get("orders_pending") or 0,
+        "orders_awaiting": r.get("orders_awaiting") or 0,
+        "withdrawals_pending": r.get("withdrawals_pending") or 0,
+        "support_open": r.get("support_open") or 0,
+        "escrow_status": r.get("escrow_status"),
         "revenue": {"escrow_fees_usd": round(esc_fees, 4),
                     "withdrawal_fees_usd": round(wd_fees, 4),
                     "advertise_commission_usd": round(ad_comm, 4),
@@ -256,15 +329,38 @@ def admin_stats():
                     "total_est_usd": round(esc_fees + wd_fees + ad_comm
                                            + spread_est, 4)}}
 
+_settings_cache = {"db": None, "ts": 0, "map": {}}  # db = object identity
+
+
+def settings_map():
+    """All settings in ONE query, cached 3s per warm instance.
+
+    setting() used to be one Turso HTTP round-trip per key; the admin
+    overview alone read ~15 keys (desk/testers/spread/texts/payments).
+    Keyed by object identity so test fakes never share a cache.
+    """
+    now = time.time()
+    if _settings_cache["db"] is db and now - _settings_cache["ts"] < 3:
+        return _settings_cache["map"]
+    m = {r["key"]: r["value"] for r in q("SELECT key,value FROM settings")}
+    _settings_cache.update(db=db, ts=now, map=m)
+    return m
+
 
 def setting(key, default=None):
-    r = q1("SELECT value FROM settings WHERE key=?", (key,))
-    return r["value"] if r else default
+    try:
+        return settings_map().get(key, default)
+    except Exception:
+        r = q1("SELECT value FROM settings WHERE key=?", (key,))
+        return r["value"] if r else default
 
 
 def set_setting(key, value):
     db.execute("INSERT INTO settings(key,value) VALUES(?,?) "
                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+    if _settings_cache["db"] is db:
+        _settings_cache["map"][key] = str(value)
+        _settings_cache["ts"] = time.time()
 
 
 def desk_open():
@@ -353,6 +449,8 @@ def save_editable_text(key, value=None, reset=False):
         raise ValueError("Unknown text — terms, privacy, welcome or reminder.")
     if reset:
         db.execute("DELETE FROM settings WHERE key=?", ("text_" + key,))
+        if _settings_cache["db"] is db:
+            _settings_cache["map"].pop("text_" + key, None)
         return editable_texts_public()
     value = str(value or "").strip()
     if not value:
@@ -425,31 +523,18 @@ def _count(sql, args):
     return q1(sql, args)["c"]
 
 
-def trust_profile(user_id):
-    ensure_schema()
-    u = q1("SELECT banned FROM users WHERE id=?", (user_id,))
-    paid = _count("SELECT COUNT(*) c FROM orders WHERE user_id=? AND status='paid'", (user_id,))
-    cancelled = _count("SELECT COUNT(*) c FROM orders WHERE user_id=? AND status='cancelled'", (user_id,))
-    rejected = _count("SELECT COUNT(*) c FROM orders WHERE user_id=? AND status='rejected'", (user_id,))
-    esc_done = _count("SELECT COUNT(*) c FROM escrows WHERE status IN ('released','completed') "
-                      "AND (buyer_id=? OR seller_id=?)", (user_id, user_id))
-    esc_refunded_seller = _count("SELECT COUNT(*) c FROM escrows WHERE status='refunded' "
-                                 "AND seller_id=?", (user_id,))
-    tasks_done = _count("SELECT COUNT(*) c FROM task_claims WHERE user_id=? AND status='credited'",
-                        (user_id,))
-    refs = _count("SELECT COUNT(*) c FROM users WHERE referrer_id=?", (user_id,))
-    packets = _count("SELECT COUNT(*) c FROM red_packet_claims WHERE user_id=?", (user_id,))
-    act = q1("SELECT COALESCE(SUM(trust_points),0) t, COALESCE(SUM(xp),0) x "
-             "FROM user_activity WHERE user_id=? AND kind<>'checkin'", (user_id,))
+def _trust_from_counts(banned, paid, cancelled, rejected, esc_done,
+                       esc_refunded_seller, tasks_done, refs, packets,
+                       act_t, act_x):
     trust = (500 + min(paid * 10, 200) + min(esc_done * 25, 150)
              + min(tasks_done * 2, 100) + min(refs * 5, 100) + min(packets, 20)
-             + (act["t"] or 0) - min(cancelled * 5, 100) - min(rejected * 10, 100)
+             + (act_t or 0) - min(cancelled * 5, 100) - min(rejected * 10, 100)
              - esc_refunded_seller * 20)
-    if u and u["banned"]:
+    if banned:
         trust = 0
     trust = max(0, min(1000, int(trust)))
     xp = max(0, paid * 50 + esc_done * 100 + tasks_done * 10 + refs * 20
-             + packets * 5 + (act["x"] or 0) - cancelled * 10)
+             + packets * 5 + (act_x or 0) - cancelled * 10)
     level, name, floor, nxt = LEVELS[0][0], LEVELS[0][1], 0, None
     for i, (lv, nm, need) in enumerate(LEVELS):
         if xp >= need:
@@ -461,6 +546,47 @@ def trust_profile(user_id):
             "paid_orders": paid, "escrows_done": esc_done,
             "tasks_done": tasks_done, "referrals": refs}
 
+
+def trust_profiles_bulk(user_ids):
+    """Trust for many users in ONE query (was 10 queries PER user — with
+    200 users in the admin overview that alone was ~2,000 Turso HTTP
+    round-trips and the direct cause of the dashboard HTTP 504)."""
+    ids = [int(i) for i in dict.fromkeys(user_ids or [])]
+    if not ids:
+        return {}
+    ensure_schema()
+    marks = " UNION ALL ".join("SELECT ? AS id" for _ in ids)
+    rows = q(
+        "SELECT ids.id AS id, COALESCE(u.banned,0) AS banned,"
+        "(SELECT COUNT(*) FROM orders o WHERE o.user_id=ids.id AND o.status='paid') paid,"
+        "(SELECT COUNT(*) FROM orders o WHERE o.user_id=ids.id AND o.status='cancelled') cancelled,"
+        "(SELECT COUNT(*) FROM orders o WHERE o.user_id=ids.id AND o.status='rejected') rejected,"
+        "(SELECT COUNT(*) FROM escrows e WHERE e.status IN ('released','completed')"
+        " AND (e.buyer_id=ids.id OR e.seller_id=ids.id)) esc_done,"
+        "(SELECT COUNT(*) FROM escrows e WHERE e.status='refunded'"
+        " AND e.seller_id=ids.id) esc_refunded,"
+        "(SELECT COUNT(*) FROM task_claims tc WHERE tc.user_id=ids.id"
+        " AND tc.status='credited') tasks_done,"
+        "(SELECT COUNT(*) FROM users r WHERE r.referrer_id=ids.id) refs,"
+        "(SELECT COUNT(*) FROM red_packet_claims c WHERE c.user_id=ids.id) packets,"
+        "COALESCE((SELECT SUM(trust_points) FROM user_activity a"
+        " WHERE a.user_id=ids.id AND a.kind<>'checkin'),0) act_t,"
+        "COALESCE((SELECT SUM(xp) FROM user_activity a"
+        " WHERE a.user_id=ids.id AND a.kind<>'checkin'),0) act_x "
+        f"FROM ({marks}) ids LEFT JOIN users u ON u.id=ids.id", tuple(ids))
+    out = {}
+    for r in rows:
+        out[r["id"]] = _trust_from_counts(
+            r["banned"], r["paid"], r["cancelled"], r["rejected"], r["esc_done"],
+            r["esc_refunded"], r["tasks_done"], r["refs"], r["packets"],
+            r["act_t"], r["act_x"])
+    for i in ids:  # unknown user: same shape, base profile
+        out.setdefault(i, _trust_from_counts(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    return out
+
+
+def trust_profile(user_id):
+    return trust_profiles_bulk([user_id])[int(user_id)]
 
 def validate_image_b64(data_b64, label="Screenshot"):
     import base64 as _b64
@@ -600,7 +726,7 @@ def market_price_usd(market_id):
         url = ("https://api.coingecko.com/api/v3/simple/price?ids="
                + urllib.parse.quote(market_id) + "&vs_currencies=usd&include_24hr_change=true")
         req = urllib.request.Request(url, headers={"User-Agent": "CLOTD/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=3) as r:
             data = json.loads(r.read())
         price = float(data[market_id]["usd"])
         _price_cache[market_id] = (now, price)
@@ -630,7 +756,7 @@ def slc_market_price_usd():
         req = urllib.request.Request(
             "https://api.mexc.com/api/v3/ticker/24hr?symbol=SLCUSDT",
             headers={"User-Agent": "CLOTD/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=3) as r:
             tick = json.loads(r.read())
             price = float(tick.get("lastPrice") or tick["price"])
             ch = tick.get("priceChangePercent")
@@ -967,7 +1093,7 @@ def fx_usd_kes():
         req = urllib.request.Request(
             "https://open.er-api.com/v6/latest/USD",
             headers={"User-Agent": "CLOTD/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=3) as r:
             data = json.loads(r.read())
         fx = float((data.get("rates") or {})["KES"])
         if 50 < fx < 300:
@@ -1258,7 +1384,18 @@ def update_token(data):
 
 
 
-def token_public(t, liq=None, counts=None):
+def _price_display_light(t):
+    """price_display without any network fetch (admin overview)."""
+    if token_is_soon(t):
+        return "🔜 Coming soon"
+    if t.get("symbol") == "SLC":
+        return f"KSh {SLC_KES_PER_USD:g} per $1 worth (live market)"
+    if (t.get("pricing") or "usd") == "market":
+        return f"market −{(t.get('discount_pct') or 0):g}% (live)"
+    return price_display(t)  # kes/tiered/usd: stored values only, no fetch
+
+
+def token_public(t, liq=None, counts=None, light=False):
     stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
             "token_type": token_type(t), "status": token_status(t),
@@ -1266,9 +1403,10 @@ def token_public(t, liq=None, counts=None):
             "referral_bonus_usd": referral_bonus_usd(t),
             "pricing": _tok(t, "pricing"), "price_kes": _tok(t, "price_kes", 0),
             "price_usd": _tok(t, "price_usd", 0), "market_id": _tok(t, "market_id"),
-            "price_display": price_display(t), "price_short": price_short(t),
+            "price_display": _price_display_light(t) if light else price_display(t),
+            "price_short": price_short(t),
             "liquidity": stock, "in_stock": stock > 0 and token_is_live(t),
-            "change_24h_pct": market_change_24h(t),
+            "change_24h_pct": None if light else market_change_24h(t),
             "completed_orders": (counts or {}).get(t["symbol"], 0),
             "min_amount": t["min_amount"],
             "max_amount": t["max_amount"],
@@ -1335,8 +1473,9 @@ def user_count():
     return q1("SELECT COUNT(*) c FROM users WHERE banned=0")["c"]
 
 
-def advertise_state():
-    users = user_count()
+def advertise_state(users=None):
+    if users is None:
+        users = user_count()
     override = setting("advertise_override", "auto")
     if override == "open":
         is_open = True
@@ -1422,6 +1561,58 @@ def claim_red_packet(user_id, code):
                " VALUES(?,?,?,?)", (user_id, f"RP-{code}", amount, int(time.time())))
     return {"code": code, "amount_usd": amount, "balance_usd": wallet_balance(user_id),
             "claimed": p["claimed_count"] + 1, "max_users": p["max_users"]}
+
+
+ADMIN_ORDER_COLS = ("id,user_id,symbol,amount,price_usd,total_usd,total_kes,"
+                    "payout_method,payout_detail,proof,status,created_at,"
+                    "decided_at,direction,"
+                    "(proof_image_b64<>'') AS has_proof_image")
+
+
+def admin_section(name):
+    """Heavy dashboard lists, fetched only when Admin opens that section."""
+    ensure_schema()
+    if name == "users":
+        rows = q("SELECT id,username,first_name,banned,restricted,joined_at "
+                 "FROM users ORDER BY joined_at DESC LIMIT 200")
+        trust = trust_profiles_bulk([r["id"] for r in rows])
+        testers = tester_ids()
+        users = [{"id": r["id"], "username": r["username"],
+                  "first_name": r["first_name"], "banned": r["banned"],
+                  "restricted": bool(r.get("restricted")),
+                  "joined_at": r["joined_at"],
+                  "is_tester": r["id"] in testers,
+                  **trust.get(r["id"], {})} for r in rows]
+        return {"section": "users", "users": users,
+                "users_trust": users[:50]}
+    if name == "orders":
+        return {"section": "orders", "orders_all": [
+            dict(o, has_proof_image=bool(o["has_proof_image"]))
+            for o in q(f"SELECT {ADMIN_ORDER_COLS} FROM orders "
+                       "ORDER BY created_at DESC LIMIT 100")]}
+    if name == "support":
+        return {"section": "support", "support_messages": q(
+            "SELECT * FROM support_messages "
+            "ORDER BY (status='open') DESC, created_at DESC LIMIT 50")}
+    if name == "escrows":
+        return {"section": "escrows", "escrows_recent": q(
+            "SELECT id,buyer_id,seller_id,item,amount_usd,fee_usd,method,"
+            "status,created_at FROM escrows "
+            "ORDER BY created_at DESC LIMIT 20")}
+    if name == "packets":
+        packets = q("SELECT * FROM red_packets "
+                    "ORDER BY created_at DESC LIMIT 30")
+        claims = {}
+        if packets:
+            marks = ",".join("?" * len(packets))
+            for c in q("SELECT c.*, u.username FROM red_packet_claims c "
+                       "LEFT JOIN users u ON u.id=c.user_id "
+                       f"WHERE c.packet_id IN ({marks}) ORDER BY c.created_at",
+                       tuple(p["id"] for p in packets)):
+                claims.setdefault(c["packet_id"], []).append(c)
+        return {"section": "packets", "red_packets": [
+            dict(p, claims=claims.get(p["id"], [])) for p in packets]}
+    raise ValueError("Unknown admin section.")
 
 
 # ---------------- HTTP handler ----------------
@@ -1548,86 +1739,104 @@ class handler(BaseHTTPRequestHandler):
             if uid not in ADMIN_IDS:
                 return self._json({"error": "admin only"}, 403)
             return self._json(self._admin_overview())
+        if path == "/api/admin/section":
+            if uid not in ADMIN_IDS:
+                return self._json({"error": "admin only"}, 403)
+            name = (urllib.parse.parse_qs(
+                urllib.parse.urlparse(self.path).query).get("name") or [""])[0]
+            try:
+                return self._json(admin_section(name))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
         return self._json({"error": "not found"}, 404)
 
     def _admin_overview(self):
+        """Light core only — heavy lists load lazily via /api/admin/section.
+
+        The old overview did ~2,500 Turso HTTP round-trips (trust per user,
+        packet claims N+1, settings per key, market fetches) and Vercel
+        killed it at ~10s => HTTP 504, dashboard blank. Core is now one
+        batched pipeline + stats + settings, no network price fetches, and
+        each section degrades independently (section_errors) instead of
+        taking the whole dashboard down.
+        """
         ensure_schema()
-        paid = q1("SELECT COUNT(*) c, COALESCE(SUM(total_usd),0) usd,"
-                  "COALESCE(SUM(total_kes),0) kes FROM orders WHERE status='paid'")
-        packets = []
-        for p in q("SELECT * FROM red_packets ORDER BY created_at DESC LIMIT 30"):
-            p = dict(p)
-            p["claims"] = q("SELECT c.*, u.username FROM red_packet_claims c "
-                            "LEFT JOIN users u ON u.id=c.user_id "
-                            "WHERE c.packet_id=? ORDER BY c.created_at", (p["id"],))
-            packets.append(p)
-        return {"desk_open": desk_open(), "testers": sorted(tester_ids()),
+        errors = {}
+
+        def safe(name, fn, default):
+            try:
+                return fn()
+            except Exception as e:
+                errors[name] = str(e)[:200]
+                return default
+
+        ocols = ("id,user_id,symbol,amount,price_usd,total_usd,total_kes,"
+                 "payout_method,payout_detail,proof,status,created_at,"
+                 "decided_at,direction,(proof_image_b64<>'') AS has_proof_image")
+        batch = safe("core", lambda: q_many([
+            (f"SELECT {ocols} FROM orders WHERE status='pending_review' "
+             "ORDER BY created_at", ()),
+            (f"SELECT {ocols} FROM orders WHERE status='awaiting_deposit' "
+             "ORDER BY created_at", ()),
+            ("SELECT COUNT(*) c, COALESCE(SUM(total_usd),0) usd,"
+             "COALESCE(SUM(total_kes),0) kes FROM orders WHERE status='paid'", ()),
+            ("SELECT * FROM withdrawals WHERE status='pending' "
+             "ORDER BY created_at", ()),
+            ("SELECT * FROM buy_liquidity ORDER BY symbol", ()),
+            ("SELECT id,user_id,title,link,description,proof,cost_usd,"
+             "users_at_submit,status,created_at,max_completions,"
+             "(screenshot_b64<>'') AS has_screenshot FROM advertisements "
+             "WHERE status='pending_review' ORDER BY created_at", ()),
+            ("SELECT * FROM tasks ORDER BY id DESC LIMIT 30", ()),
+            ("SELECT COUNT(*) c FROM admin_actions WHERE status='pending'", ()),
+            ("SELECT * FROM tokens ORDER BY sort, symbol", ()),
+            ("SELECT * FROM red_packets ORDER BY created_at DESC LIMIT 30", ()),
+            ("SELECT * FROM escrows WHERE status IN "
+             "('awaiting_counterparty','awaiting_admin','awaiting_payment',"
+             "'proof_submitted','funded','completed','disputed') "
+             "ORDER BY created_at DESC LIMIT 1", ()),
+        ], tolerate=True), [[]] * 11)
+        for _i, _e in getattr(q_many, "errors", []):
+            errors[f"core[{_i}]"] = _e
+        (pend, awaiting, paid_rows, withdrawals, liquidity, pending_ads,
+         tasks, queued_rows, token_rows, packets, escrow_rows) = batch
+        paid = paid_rows[0] if paid_rows else {"c": 0, "usd": 0, "kes": 0}
+        liq_map = {r["symbol"]: float(r["cap_amount"] or 0) for r in liquidity}
+        stats = safe("stats", admin_stats, None)
+        return {"desk_open": safe("desk_open", desk_open, False),
+                "testers": sorted(safe("testers", tester_ids, set())),
                 "pending_orders": [dict(o, has_proof_image=bool(o["has_proof_image"]))
-                                   for o in q(
-                                       "SELECT id,user_id,symbol,amount,price_usd,"
-                                       "total_usd,total_kes,payout_method,payout_detail,"
-                                       "proof,status,created_at,decided_at,direction,"
-                                       "(proof_image_b64<>'') AS has_proof_image "
-                                       "FROM orders WHERE status='pending_review' "
-                                       "ORDER BY created_at")],
+                                   for o in pend],
                 "awaiting_orders": [dict(o, has_proof_image=bool(o["has_proof_image"]))
-                                    for o in q(
-                                        "SELECT id,user_id,symbol,amount,price_usd,"
-                                        "total_usd,total_kes,payout_method,payout_detail,"
-                                        "proof,status,created_at,decided_at,direction,"
-                                        "(proof_image_b64<>'') AS has_proof_image "
-                                        "FROM orders WHERE status='awaiting_deposit' "
-                                        "ORDER BY created_at")],
-                "editable_texts": editable_texts_public(),
-                "payment_details": payment_details_public(),
-                "pending_withdrawals": q("SELECT * FROM withdrawals "
-                                         "WHERE status='pending' ORDER BY created_at"),
+                                    for o in awaiting],
+                "editable_texts": safe("editable_texts", editable_texts_public, {}),
+                "payment_details": safe("payment_details",
+                                        payment_details_public, {}),
+                "pending_withdrawals": withdrawals,
                 "ledger": {"paid_count": paid["c"], "paid_usd": paid["usd"],
                            "paid_kes": paid["kes"],
-                           "users": q1("SELECT COUNT(*) c FROM users")["c"]},
-                "tokens": [token_public(t) for t in all_tokens()],
-                "red_packets": packets,
-                "escrow": escrow_public(active_escrow(), next(iter(ADMIN_IDS), 0)),
-                "buy_liquidity": q("SELECT * FROM buy_liquidity ORDER BY symbol"),
-                "buy_spread_pct": buy_spread_pct(),
-                "advertise": advertise_state(),
-                "pending_ads": q("SELECT id,user_id,title,link,description,proof,"
-                                 "cost_usd,users_at_submit,status,created_at,max_completions,"
-                                 "(screenshot_b64<>'') AS has_screenshot FROM advertisements "
-                                 "WHERE status='pending_review' ORDER BY created_at"),
-                "tasks": q("SELECT * FROM tasks ORDER BY id DESC LIMIT 30"),
-                "users_trust": [{"id": r["id"], "username": r["username"],
-                                 "banned": r["banned"],
-                                 "restricted": bool(r.get("restricted")),
-                                 **trust_profile(r["id"])}
-                                for r in q("SELECT id,username,banned,restricted FROM users "
-                                           "ORDER BY joined_at DESC LIMIT 50")],
-                "queued_actions": q1("SELECT COUNT(*) c FROM admin_actions "
-                                     "WHERE status='pending'")["c"],
-                "stats": admin_stats(),
-                "orders_all": [dict(o, has_proof_image=bool(o["has_proof_image"]))
-                               for o in q(
-                                   "SELECT id,user_id,symbol,amount,price_usd,"
-                                   "total_usd,total_kes,payout_method,payout_detail,"
-                                   "proof,status,created_at,decided_at,direction,"
-                                   "(proof_image_b64<>'') AS has_proof_image "
-                                   "FROM orders ORDER BY created_at DESC LIMIT 100")],
-                "users": [{"id": r["id"], "username": r["username"],
-                           "first_name": r["first_name"], "banned": r["banned"],
-                           "restricted": bool(r.get("restricted")),
-                           "joined_at": r["joined_at"],
-                           "is_tester": r["id"] in tester_ids(),
-                           **trust_profile(r["id"])}
-                          for r in q("SELECT id,username,first_name,banned,restricted,joined_at "
-                                     "FROM users ORDER BY joined_at DESC LIMIT 200")],
-                "support_messages": q(
-                    "SELECT * FROM support_messages "
-                    "ORDER BY (status='open') DESC, created_at DESC LIMIT 50"),
-                "escrows_recent": q(
-                    "SELECT id,buyer_id,seller_id,item,amount_usd,fee_usd,method,"
-                    "status,created_at FROM escrows "
-                    "ORDER BY created_at DESC LIMIT 20")}
-
+                           "users": (stats or {}).get("users", 0)},
+                "tokens": safe("tokens", lambda: [
+                    token_public(t, liq_map, {}, light=True)
+                    for t in token_rows], []),
+                "red_packets": [dict(p, claims=[], claims_lazy=True)
+                                for p in packets],
+                "escrow": escrow_public(escrow_rows[0] if escrow_rows else None,
+                                        next(iter(ADMIN_IDS), 0)),
+                "buy_liquidity": liquidity,
+                "buy_spread_pct": safe("buy_spread_pct", buy_spread_pct, 25),
+                "advertise": safe("advertise", lambda: advertise_state(
+                    (stats or {}).get("users")), {}),
+                "pending_ads": pending_ads,
+                "tasks": tasks,
+                "queued_actions": queued_rows[0]["c"] if queued_rows else 0,
+                "stats": stats,
+                # heavy sections: loaded on demand by the dashboard
+                "lazy_sections": ["users", "orders", "support", "escrows",
+                                  "packets"],
+                "orders_all": [], "users": [], "users_trust": [],
+                "support_messages": [], "escrows_recent": [],
+                "section_errors": errors}
     def _gate(self, user):
         if not desk_open() and not can_use_closed(user["id"]):
             raise ValueError(f"Desk is CLOSED right now. Support hours: {SUPPORT_HOURS}.")
