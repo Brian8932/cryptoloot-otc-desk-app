@@ -457,10 +457,24 @@ def slc_market_price_usd():
     return hit[1] if hit else SLC_FALLBACK_USD
 
 
+def fmt_usd_equiv(kes):
+    """USD equivalent of a KSh rate at USD_KES, tidy decimals."""
+    usd = kes / USD_KES
+    if usd >= 0.1:
+        return f"${usd:,.2f}"
+    if usd >= 0.001:
+        return f"${usd:.4f}".rstrip("0").rstrip(".")
+    return f"${usd:.6f}".rstrip("0").rstrip(".")
+
+
+def kes_rate_display(kes):
+    return f"KSh {kes:g} (\u2248{fmt_usd_equiv(kes)}) each"
+
 def slc_display(market_usd=None):
     m = market_usd if market_usd is not None else slc_market_price_usd()
     return (f"SLC market ≈ {fmt_price(m)} · we pay KSh {SLC_KES_PER_USD:g} "
-            f"per $1 worth (≈KSh {m * SLC_KES_PER_USD:.4f}/SLC)")
+            f"per $1 worth (≈KSh {m * SLC_KES_PER_USD:.4f} "
+            f"(≈{fmt_usd_equiv(m * SLC_KES_PER_USD)})/SLC)")
 
 
 def token_price(tok):
@@ -505,7 +519,7 @@ def quote(tok, amount):
         total_kes = amount * tok["price_kes"]
         return {"price_usd": tok["price_kes"] / USD_KES,
                 "total_usd": total_kes / USD_KES, "total_kes": total_kes,
-                "display": f"KSh {tok['price_kes']:g} each"}
+                "display": kes_rate_display(tok["price_kes"])}
     p = token_price(tok)
     if p is None:
         return None
@@ -526,7 +540,7 @@ def price_display(tok):
     if tok.get("symbol") == "SLC":
         return slc_display()
     if pricing == "kes":
-        return f"KSh {tok['price_kes']:g} each" if tok.get("price_kes") else "rate updating"
+        return kes_rate_display(tok["price_kes"]) if tok.get("price_kes") else "rate updating"
     p = token_price(tok)
     if p and tok.get("pricing") == "market":
         disc = (tok.get("discount_pct") or 0) / 100.0
