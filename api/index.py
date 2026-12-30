@@ -260,6 +260,7 @@ def ensure_schema():
         "ALTER TABLE users ADD COLUMN fingerprint_hash TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN device_whitelisted INTEGER DEFAULT 0",
         "ALTER TABLE users ADD COLUMN device_seen_at INTEGER DEFAULT 0",
+        "ALTER TABLE referral_credits ADD COLUMN reason TEXT DEFAULT ''",
         "ALTER TABLE app_nonces ADD COLUMN device_hash TEXT DEFAULT ''",
         "ALTER TABLE app_nonces ADD COLUMN fingerprint_hash TEXT DEFAULT ''",
         "CREATE TABLE IF NOT EXISTS device_reward_claims("
@@ -297,6 +298,10 @@ def ensure_schema():
         pass
     _schema_done = True
     _schema_db = db
+    try:
+        correct_paid_out_credits()
+    except Exception:
+        pass  # never block the app; bot startup retries
 
 
 def admin_stats():
@@ -640,6 +645,79 @@ def save_payment_details(data):
 def wallet_balance(user_id):
     return q1("SELECT COALESCE(SUM(amount_usd),0) s FROM referral_credits "
               "WHERE referrer_id=? AND paid_out=0 AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id=referral_credits.order_id AND o.status IN ('cancelled','rejected','expired'))", (user_id,))["s"]
+
+def correct_paid_out_credits(force=False):
+    """One-time repair (mirror of bot.py): credits marked paid_out with
+    no matching PAID withdrawal return to unpaid balance; paid
+    withdrawals are the per-user budget, consumed oldest first, so
+    genuinely withdrawn money never resurrects. Settings-flag claim is
+    atomic so bot/Vercel cannot both run it."""
+    ensure_schema()  # adds reason column; no-op when called from it
+    if not force:
+        _rows, rowcount, _lid = db.execute(
+            "INSERT INTO settings(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO NOTHING",
+            ("credit_paidout_correction_v1", str(int(time.time()))))
+        if not rowcount:
+            return 0.0
+        if _settings_cache["db"] is db:
+            _settings_cache["map"]["credit_paidout_correction_v1"] = "1"
+    try:
+        budgets = {r["user_id"]: r["s"] or 0 for r in q(
+            "SELECT user_id, COALESCE(SUM(amount_usd),0) s FROM withdrawals "
+            "WHERE status='paid' GROUP BY user_id")}
+        rows = q("SELECT * FROM referral_credits WHERE paid_out=1 "
+                 "ORDER BY referrer_id, id")
+        changed, remaining, current = 0.0, 0.0, None
+        for c in rows:
+            if c["referrer_id"] != current:
+                current = c["referrer_id"]
+                remaining = budgets.get(current, 0.0)
+            amt = c["amount_usd"] or 0
+            if remaining >= amt - 1e-9:
+                remaining -= amt
+            elif remaining > 1e-9:
+                db.execute("UPDATE referral_credits SET amount_usd=?, paid_out=0 "
+                           "WHERE id=?", (round(amt - remaining, 6), c["id"]))
+                db.execute("INSERT INTO referral_credits(referrer_id,order_id,"
+                           "amount_usd,paid_out,created_at,reason) "
+                           "VALUES(?,?,?,?,?,?)",
+                           (current, c["order_id"], round(remaining, 6), 1,
+                            c["created_at"], c.get("reason") or ""))
+                changed += amt - remaining
+                remaining = 0.0
+            else:
+                db.execute("UPDATE referral_credits SET paid_out=0 WHERE id=?",
+                           (c["id"],))
+                changed += amt
+        return round(changed, 6)
+    except Exception:
+        if not force:
+            db.execute("DELETE FROM settings WHERE key=?",
+                       ("credit_paidout_correction_v1",))
+        raise
+
+
+def credit_public(c):
+    """History row: friendly label + earned/in-balance vs withdrawn."""
+    oid = str(c.get("order_id") or "")
+    reason = str(c.get("reason") or "").strip()
+    if oid.startswith("ADMIN-"):
+        label = "💰 Admin credit" + (f" · {reason}" if reason else "")
+    elif oid.startswith("TASK-"):
+        label = "🎯 Task reward"
+    elif oid.startswith("RP-"):
+        label = "🧧 Red packet"
+    elif oid.startswith("WD-"):
+        label = "🏧 Withdrawal"
+    elif oid.startswith("CL-"):
+        label = "👥 Referral bonus · " + oid
+    else:
+        label = oid or "credit"
+    return {**c, "label": label, "reason": reason,
+            "status_label": "withdrawn" if c.get("paid_out") else "in balance"}
+
+
 
 # ---------------- trust score, levels, tasks ----------------
 LEVELS = [(1, "Newbie", 0), (2, "Starter", 100), (3, "Trader", 300),
@@ -2013,8 +2091,9 @@ class handler(BaseHTTPRequestHandler):
             settle_due_task_claims()
             return self._json({
                 "balance_usd": wallet_balance(uid), "min_withdraw_usd": 2, "fee_pct": 5,
-                "history": q("SELECT * FROM referral_credits WHERE referrer_id=? "
-                             "ORDER BY created_at DESC LIMIT 30", (uid,)),
+                "history": [credit_public(c) for c in q(
+                    "SELECT * FROM referral_credits WHERE referrer_id=? "
+                    "ORDER BY created_at DESC LIMIT 30", (uid,))],
                 "withdrawals": q("SELECT * FROM withdrawals WHERE user_id=? "
                                  "ORDER BY created_at DESC LIMIT 20", (uid,))})
         if path == "/api/escrow":
@@ -2602,6 +2681,29 @@ class handler(BaseHTTPRequestHandler):
                                "restrict": bool(data.get("restrict"))})
             return self._json({"ok": True, "queued": True, "user_id": target,
                                "restricted": bool(data.get("restrict"))})
+        if path == "/api/admin/add-balance":
+            ensure_schema()
+            target = int(data.get("user_id") or 0)
+            try:
+                amount = round(float(data.get("amount_usd")), 2)
+            except (TypeError, ValueError):
+                raise ValueError("Enter the amount in USD.")
+            reason = str(data.get("reason") or "").strip()[:120]
+            if not target or not q1("SELECT id FROM users WHERE id=?", (target,)):
+                raise ValueError("User not found — they must /start the bot first.")
+            if not (0 < amount <= 1000):
+                raise ValueError("Amount must be above $0 and at most $1,000.")
+            if len(reason) < 3:
+                raise ValueError("Enter a reason (shown in their history).")
+            source = f"ADMIN-{int(time.time())}"
+            db.execute("INSERT INTO referral_credits(referrer_id,order_id,"
+                       "amount_usd,paid_out,created_at,reason) VALUES(?,?,?,?,?,?)",
+                       (target, source, amount, 0, int(time.time()), reason))
+            queue("balance_credit", {"admin_id": uid, "user_id": target,
+                                     "amount_usd": amount, "reason": reason})
+            return self._json({"ok": True, "user_id": target, "amount_usd": amount,
+                               "reason": reason, "source": source,
+                               "balance_usd": wallet_balance(target)})
         if path == "/api/admin/rates":
             sym = str(data.get("symbol", "")).upper()
             _t = get_token(sym)
