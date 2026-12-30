@@ -194,6 +194,8 @@ def ensure_schema():
         "CREATE TABLE IF NOT EXISTS buy_liquidity("
         "symbol TEXT PRIMARY KEY, cap_amount REAL DEFAULT 0,"
         "buy_price_usd REAL DEFAULT 0, updated_at INTEGER)",
+        "ALTER TABLE tokens ADD COLUMN token_type TEXT DEFAULT ''",
+        "ALTER TABLE tokens ADD COLUMN status TEXT DEFAULT ''",
     ):
         try:
             db.execute(ddl)
@@ -557,6 +559,8 @@ def quote(tok, amount):
 
 
 def price_display(tok):
+    if token_is_soon(tok):
+        return "🔜 Coming soon"
     pricing = tok.get("pricing") or "usd"
     if pricing == "tiered_kes":
         try:
@@ -627,6 +631,171 @@ def _tok(tok, key, default=None):
     return default if v is None else v
 
 
+
+# ---------------- admin-added tokens (type + status) ----------------
+# token_type: unlisted | market | exchange | stable
+# status:     live | soon        (active=0 is Hide, separate from status)
+# category stays for compatibility: soon tokens keep category='soon' while
+# token_type remembers what they become when opened live.
+TOKEN_TYPES = ("unlisted", "market", "exchange", "stable")
+_TYPE_ALIASES = {"unlisted": "unlisted", "otc": "unlisted", "token": "unlisted",
+                 "market": "market", "exchange": "exchange",
+                 "exchange-usdt": "exchange", "exchange_usdt": "exchange",
+                 "stable": "stable", "stable-usdc": "stable",
+                 "stable_usdc": "stable", "usdc": "stable", "fx": "stable"}
+_TYPE_CATEGORY = {"unlisted": "otc", "market": "market",
+                  "exchange": "exchange", "stable": "otc"}
+
+
+def token_type(tok):
+    explicit = _TYPE_ALIASES.get(str(_tok(tok, "token_type", "") or "").strip().lower())
+    if explicit:
+        return explicit
+    sym = str(_tok(tok, "symbol", "") or "").upper()
+    if sym in MARKET_SYMBOLS or _tok(tok, "category") == "market" \
+            or _tok(tok, "pricing") == "market":
+        return "market"
+    if sym in FX_SYMBOLS:
+        return "stable"
+    if _tok(tok, "category") == "exchange" or _tok(tok, "pricing") == "tiered_kes":
+        return "exchange"
+    return "unlisted"
+
+
+def token_status(tok):
+    st = str(_tok(tok, "status", "") or "").strip().lower()
+    if st in ("live", "soon"):
+        return st
+    return "soon" if _tok(tok, "category") == "soon" else "live"
+
+
+def token_is_soon(tok):
+    return token_status(tok) == "soon" or _tok(tok, "category") == "soon"
+
+
+def token_is_live(tok):
+    return bool(_tok(tok, "active", 1)) and not token_is_soon(tok)
+
+
+def referral_bonus_usd(tok):
+    """Exchange-USDT / stable-USDC sells earn the small bonus; rest full."""
+    return REF_BONUS_EXCHANGE_USD if token_type(tok) in ("exchange", "stable") \
+        else REF_BONUS_USD
+
+
+def _token_price_is_set(row):
+    if token_type(row) == "market" and _tok(row, "market_id"):
+        return True
+    pricing = _tok(row, "pricing") or "usd"
+    if pricing == "tiered_kes":
+        try:
+            return any(float(r) > 0 for _, r in json.loads(_tok(row, "tiers") or "[]"))
+        except Exception:
+            return False
+    if pricing == "kes":
+        return bool(float(_tok(row, "price_kes", 0) or 0) > 0)
+    if pricing == "market":
+        return bool(_tok(row, "market_id"))
+    return bool(float(_tok(row, "price_usd", 0) or 0) > 0)
+
+
+def validate_token_live(row):
+    if not str(_tok(row, "deposit_info", "") or "").strip():
+        raise ValueError("Add the deposit address/UID before opening "
+                         f"{_tok(row, 'symbol', 'this token')} live.")
+    if not _token_price_is_set(row):
+        raise ValueError("Set a buy price above 0 (or a market ID for a "
+                         "market token) before opening "
+                         f"{_tok(row, 'symbol', 'this token')} live.")
+
+
+def build_token_row(data):
+    """Validate admin Add-Token input -> tokens row dict (no DB access)."""
+    import html as _h
+    import re as _re
+    data = data or {}
+    symbol = str(data.get("symbol", "") or "").strip().upper()
+    if not _re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,19}", symbol):
+        raise ValueError("Symbol must be 1-20 letters/numbers/dashes, "
+                         "e.g. NEW1 or USDT-KRAKEN.")
+    name = str(data.get("name", "") or "").strip()[:80]
+    if not name:
+        raise ValueError("Give the token a name.")
+    ttype = _TYPE_ALIASES.get(str(data.get("token_type") or data.get("type")
+                                  or "unlisted").strip().lower())
+    if not ttype:
+        raise ValueError("Type must be unlisted, market, exchange or stable.")
+    status = str(data.get("status") or "soon").strip().lower()
+    if status in ("coming_soon", "coming-soon", "coming soon"):
+        status = "soon"
+    if status not in ("live", "soon"):
+        raise ValueError("Status must be Live now or Coming soon.")
+    try:
+        min_amount = float(data.get("min_amount") or data.get("min") or 0)
+        discount = float(data.get("discount_pct") or 5)
+    except Exception:
+        raise ValueError("Minimum amount / discount must be numbers.")
+    if min_amount < 0:
+        raise ValueError("Minimum sell amount cannot be negative.")
+    if not (0 <= discount <= 50):
+        raise ValueError("Market discount must be 0-50%.")
+    market_id = str(data.get("market_id") or data.get("market_symbol")
+                    or "").strip().lower()[:80]
+    if market_id and not _re.fullmatch(r"[a-z0-9][a-z0-9-]*", market_id):
+        raise ValueError("Market ID must be a CoinGecko id slug, e.g. pi-network.")
+    if ttype != "market":
+        market_id = ""
+    # buy price: explicit price_kes/price_usd, or price + currency
+    price, currency = None, str(data.get("currency") or "kes").strip().lower()
+    if data.get("price_kes") not in (None, ""):
+        price, currency = data.get("price_kes"), "kes"
+    elif data.get("price_usd") not in (None, ""):
+        price, currency = data.get("price_usd"), "usd"
+    elif data.get("price") not in (None, ""):
+        price = data.get("price")
+    if currency not in ("kes", "usd"):
+        raise ValueError("Price currency must be KSh (kes) or USD (usd).")
+    try:
+        price = float(price) if price not in (None, "") else 0.0
+    except Exception:
+        raise ValueError("Buy price must be a number.")
+    if price < 0:
+        raise ValueError("Buy price cannot be negative.")
+    if ttype == "exchange" and price and currency != "kes":
+        raise ValueError("Exchange USDT buy price is KSh per $1 — "
+                         "enter it in KSh, e.g. 124.")
+    deposit = str(data.get("deposit_info") or data.get("deposit")
+                  or "").strip()[:500]
+    if deposit and "<code>" not in deposit:
+        if len(deposit.split()) == 1:
+            deposit = f"Send {symbol} to:\n<code>{_h.escape(deposit)}</code>"
+        else:
+            deposit = _h.escape(deposit)
+    pricing, price_kes, price_usd, tiers = "kes", 0.0, 0.0, ""
+    if ttype == "exchange":
+        pricing, price_kes = "tiered_kes", price
+        tiers = json.dumps([[None, price]]) if price else ""
+    elif ttype == "market" and market_id:
+        pricing = "market"
+    elif currency == "kes":
+        pricing, price_kes = "kes", price
+    else:
+        pricing, price_usd = "usd", price
+    row = {"symbol": symbol, "name": name, "token_type": ttype,
+           "status": status,
+           "category": "soon" if status == "soon" else _TYPE_CATEGORY[ttype],
+           "pricing": pricing, "price_kes": price_kes, "price_usd": price_usd,
+           "tiers": tiers, "market_id": market_id or None,
+           "discount_pct": discount if ttype == "market" else 0,
+           "min_amount": min_amount, "max_amount": 0,
+           "deposit_info": deposit,
+           "referral_eligible": 0 if ttype in ("exchange", "stable") else 1,
+           "active": 1}
+    if status == "live":
+        validate_token_live(row)
+    return row
+
+
 def fx_usd_kes():
     """Live USD->KES market rate (open.er-api.com), cached 1h.
 
@@ -652,13 +821,8 @@ def fx_usd_kes():
 
 
 def sell_pricing_kind(tok):
-    sym = str(_tok(tok, "symbol", "") or "").upper()
-    if sym in MARKET_SYMBOLS or _tok(tok, "pricing") == "market":
-        return "market"
-    if sym in FX_SYMBOLS or _tok(tok, "category") == "exchange" \
-            or _tok(tok, "pricing") == "tiered_kes":
-        return "fx"
-    return "unlisted"
+    return {"market": "market", "exchange": "fx", "stable": "fx"}.get(
+        token_type(tok), "unlisted")
 
 
 def _market_usd(tok):
@@ -682,7 +846,15 @@ def buy_unit_price_usd(tok):
         return 1.0  # 1 USDT/USDC = $1; KSh total uses live FX rate
     if kind == "market":
         m = _market_usd(tok)
-        return None if m is None else m * (1 + _market_pct(tok) / 100.0)
+        if m is not None:
+            return m * (1 + _market_pct(tok) / 100.0)
+        # Market token with no market ID: admin-entered price is the
+        # market-5% buy price, so sell at the matching market+5%.
+        q = quote(tok, max(float(_tok(tok, "min_amount", 0) or 0), 1))
+        if q is None:
+            return None
+        pct = _market_pct(tok) / 100.0
+        return q["price_usd"] * (1 + pct) / (1 - pct)
     q = quote(tok, max(float(_tok(tok, "min_amount", 0) or 0), 1))
     if q is None:
         return None
@@ -734,8 +906,10 @@ def buy_liquidity_map():
 
 def buy_asset_public(t, liq=None):
     stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
-    in_stock = stock > 0 and t["category"] != "soon"
+    in_stock = stock > 0 and token_is_live(t)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
+            "token_type": token_type(t), "status": token_status(t),
+            "active": bool(_tok(t, "active", 1)),
             "liquidity": stock, "in_stock": in_stock,
             "stock_status": "in_stock" if in_stock else "out_of_stock",
             "buy_price_display": None if in_stock else "🔜 Coming soon / out of stock",
@@ -807,11 +981,74 @@ def live_tokens():
     return q("SELECT * FROM tokens WHERE active=1 ORDER BY sort, symbol")
 
 
+def all_tokens():
+    """Every token incl. hidden/coming-soon (admin dashboard)."""
+    ensure_schema()
+    return q("SELECT * FROM tokens ORDER BY sort, symbol")
+
+
+def create_token(data):
+    ensure_schema()
+    row = build_token_row(data)
+    if get_token(row["symbol"]):
+        raise ValueError(f"{row['symbol']} already exists — edit its rate "
+                         "or use Coming soon / Live / Hide on it instead.")
+    sort = q1("SELECT COALESCE(MAX(sort),-1)+1 s FROM tokens")["s"]
+    db.execute("INSERT INTO tokens(symbol,name,category,price_usd,market_id,"
+               "discount_pct,min_amount,max_amount,deposit_info,"
+               "referral_eligible,active,sort,pricing,price_kes,tiers,"
+               "token_type,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (row["symbol"], row["name"], row["category"], row["price_usd"],
+                row["market_id"], row["discount_pct"], row["min_amount"],
+                row["max_amount"], row["deposit_info"],
+                row["referral_eligible"], row["active"], sort, row["pricing"],
+                row["price_kes"], row["tiers"], row["token_type"], row["status"]))
+    db.execute("INSERT OR IGNORE INTO buy_liquidity(symbol,cap_amount,"
+               "buy_price_usd,updated_at) VALUES(?,0,0,?)",
+               (row["symbol"], int(time.time())))
+    return get_token(row["symbol"])
+
+
+def set_token_status(symbol, action):
+    """action: live | soon | hide | show. Type is preserved throughout."""
+    ensure_schema()
+    symbol = str(symbol or "").strip().upper()
+    t = get_token(symbol)
+    if not t:
+        raise ValueError(f"Unknown asset {symbol}.")
+    action = str(action or "").strip().lower()
+    if action in ("coming_soon", "coming-soon"):
+        action = "soon"
+    if action not in ("live", "soon", "hide", "show"):
+        raise ValueError("Action must be live, soon, hide or show.")
+    ttype = token_type(t)
+    if action == "live":
+        validate_token_live(t)
+        db.execute("UPDATE tokens SET status='live', active=1, category=?, "
+                   "token_type=? WHERE symbol=?",
+                   (_TYPE_CATEGORY[ttype], ttype, symbol))
+    elif action == "soon":
+        db.execute("UPDATE tokens SET status='soon', category='soon', "
+                   "token_type=? WHERE symbol=?", (ttype, symbol))
+    elif action == "hide":
+        db.execute("UPDATE tokens SET active=0, token_type=?, status=? "
+                   "WHERE symbol=?", (ttype, token_status(t), symbol))
+    else:  # show
+        db.execute("UPDATE tokens SET active=1, token_type=?, status=? "
+                   "WHERE symbol=?", (ttype, token_status(t), symbol))
+    return get_token(symbol)
+
+
 def token_public(t, liq=None, counts=None):
     stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
+            "token_type": token_type(t), "status": token_status(t),
+            "active": bool(_tok(t, "active", 1)),
+            "referral_bonus_usd": referral_bonus_usd(t),
+            "pricing": _tok(t, "pricing"), "price_kes": _tok(t, "price_kes", 0),
+            "price_usd": _tok(t, "price_usd", 0), "market_id": _tok(t, "market_id"),
             "price_display": price_display(t), "price_short": price_short(t),
-            "liquidity": stock, "in_stock": stock > 0 and t["category"] != "soon",
+            "liquidity": stock, "in_stock": stock > 0 and token_is_live(t),
             "change_24h_pct": market_change_24h(t),
             "completed_orders": (counts or {}).get(t["symbol"], 0),
             "min_amount": t["min_amount"],
@@ -1111,7 +1348,7 @@ class handler(BaseHTTPRequestHandler):
                 "ledger": {"paid_count": paid["c"], "paid_usd": paid["usd"],
                            "paid_kes": paid["kes"],
                            "users": q1("SELECT COUNT(*) c FROM users")["c"]},
-                "tokens": [token_public(t) for t in live_tokens()],
+                "tokens": [token_public(t) for t in all_tokens()],
                 "red_packets": packets,
                 "escrow": escrow_public(active_escrow(), next(iter(ADMIN_IDS), 0)),
                 "buy_liquidity": q("SELECT * FROM buy_liquidity ORDER BY symbol"),
@@ -1202,7 +1439,7 @@ class handler(BaseHTTPRequestHandler):
             ensure_schema()
             t = get_token(str(data.get("symbol", "")).upper())
             amount = float(data.get("amount") or 0)
-            if not t or not t["active"] or t["category"] == "soon":
+            if not t or not token_is_live(t):
                 raise ValueError("Asset not available to buy.")
             if amount <= 0:
                 raise ValueError("Enter an amount above 0.")
@@ -1507,7 +1744,7 @@ class handler(BaseHTTPRequestHandler):
 
     def _validated_quote(self, data):
         t = get_token(str(data.get("symbol", "")).upper())
-        if not t or not t["active"] or t["category"] == "soon":
+        if not t or not token_is_live(t):
             raise ValueError("Asset not available.")
         amount = float(data.get("amount") or 0)
         if amount <= 0:
@@ -1527,13 +1764,30 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/admin/desk":
             set_setting("open", "1" if data.get("open") else "0")
             return self._json({"desk_open": desk_open()})
+        if path == "/api/admin/tokens":
+            t = create_token(data)
+            return self._json({"ok": True, "token": token_public(t),
+                               "tokens": [token_public(x) for x in all_tokens()]})
+        if path == "/api/admin/tokens/status":
+            action = data.get("action") or data.get("status") or (
+                "show" if data.get("active") else "hide")
+            t = set_token_status(data.get("symbol", ""), action)
+            return self._json({"ok": True, "token": token_public(t),
+                               "tokens": [token_public(x) for x in all_tokens()]})
         if path == "/api/admin/rates":
             sym = str(data.get("symbol", "")).upper()
-            if not get_token(sym):
+            _t = get_token(sym)
+            if not _t:
                 raise ValueError("Unknown asset.")
             if data.get("price_kes") is not None:
-                db.execute("UPDATE tokens SET price_kes=?, pricing='kes' WHERE symbol=?",
-                           (float(data["price_kes"]), sym))
+                if token_type(_t) == "exchange":
+                    db.execute("UPDATE tokens SET price_kes=?, tiers=?, "
+                               "pricing='tiered_kes' WHERE symbol=?",
+                               (float(data["price_kes"]),
+                                json.dumps([[None, float(data["price_kes"])]]), sym))
+                else:
+                    db.execute("UPDATE tokens SET price_kes=?, pricing='kes' WHERE symbol=?",
+                               (float(data["price_kes"]), sym))
             if data.get("price_usd") is not None:
                 db.execute("UPDATE tokens SET price_usd=?, pricing='usd' WHERE symbol=?",
                            (float(data["price_usd"]), sym))
