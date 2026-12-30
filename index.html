@@ -362,9 +362,14 @@ function compressImage(input, statusId, cb){
   img.src = URL.createObjectURL(f);
 }
 async function api(path, body){
-  const r = await fetch(path, {method: body ? 'POST' : 'GET',
+  const ctl = new AbortController();
+  const timer = setTimeout(()=>ctl.abort(), 20000);
+  let r;
+  try{ r = await fetch(path, {method: body ? 'POST' : 'GET', signal: ctl.signal,
     headers: {'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token} : {})},
-    body: body ? JSON.stringify(body) : undefined});
+    body: body ? JSON.stringify(body) : undefined}); }
+  catch(e){ throw new Error(e.name==='AbortError' ? 'Timed out — tap Refresh to retry' : e.message); }
+  finally{ clearTimeout(timer); }
   const d = await r.json().catch(()=>({}));
   if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
   return d;
@@ -822,7 +827,10 @@ async function loadAdmin(){
   document.querySelectorAll('#adminBody input,#adminBody textarea,#adminBody select')
     .forEach(el=>{ if (el.id) drafts[el.id]=el.value; });
   const d = await api('/api/admin/overview').catch(e=>({error:e.message}));
-  if (d.error) return $('adminBody').textContent = d.error;
+  if (d.error) return $('adminBody').innerHTML =
+    `<p class="muted">⚠️ Dashboard failed to load: ${esc(d.error)}</p>
+     <button class="btn2" onclick="loadAdmin()">↻ Retry</button>`;
+  window._admLoaded = {}; window._admLoading = {};
   window._adminTokens = d.tokens || [];
   window._adminData = d;
   const orders = d.pending_orders.map(o => `<div class="rate" style="flex-direction:column;align-items:stretch"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b>
@@ -833,10 +841,10 @@ async function loadAdmin(){
       ${o.has_proof_image?`<button class="btn2" onclick="adminProof('${esc(o.id)}')">📸 View proof</button>`:''}
       <button class="btn-green" onclick="adminOrder('${esc(o.id)}','paid')">✅ Paid</button>
       <button class="btn-red" onclick="adminOrder('${esc(o.id)}','rejected')">❌ Reject</button></div>`).join('');
-  const packets = d.red_packets.map(p => `<div class="rate"><span>🧧 <b>${esc(p.code)}</b>
-    $${Number(p.pool_usd).toFixed(2)} ${esc(p.mode)} · ${p.claimed_count}/${p.max_users} claimed
-    <br><span class="small">${p.claims.map(c=>'@'+esc(c.username||c.user_id)+' $'+Number(c.amount_usd).toFixed(2)).join(', ')}</span></span></div>`).join('');
+  const packets = adminPacketsHtml(d.red_packets);
   $('adminBody').innerHTML = `
+    ${(d.section_errors&&Object.keys(d.section_errors).length)
+      ? `<p class="small">⚠️ Some sections failed (${esc(Object.keys(d.section_errors).join(', '))}) — tap ↻ Refresh dashboard.</p>` : ''}
     <div class="row"><button class="${d.desk_open?'btn-red':'btn-green'}" onclick="adminDesk(${!d.desk_open})">
       ${d.desk_open?'🔴 Close desk':'🟢 Open desk'}</button></div>
     <div class="statgrid">
@@ -859,25 +867,20 @@ async function loadAdmin(){
       <div class="row" style="margin-bottom:8px">
       <button class="btn-green" onclick="adminWithdrawal('${esc(w.id)}','paid')">✅ Paid</button>
       <button class="btn-red" onclick="adminWithdrawal('${esc(w.id)}','rejected')">❌ Reject</button></div>`).join('') || '<p class="muted">None 🎉</p>'}
-    <h3 style="margin-top:14px">🧾 All orders (${(d.orders_all||[]).length})</h3>
+    <h3 style="margin-top:14px">🧾 All orders</h3>
     <select id="orderFilter" onchange="renderAdminOrders()">
       ${['all','pending_review','awaiting_deposit','paid','rejected','cancelled','expired']
         .map(f=>`<option value="${f}" ${f===(window._orderFilter||'all')?'selected':''}>${f==='all'?'All statuses':f}</option>`).join('')}
     </select>
-    <div id="adminOrdersAll"></div>
+    <div id="adminOrdersAll"><p class="muted">Open this section to load orders…</p></div>
     <h3 style="margin-top:14px">🆘 Support inbox (${d.stats?d.stats.support_open:0} open)</h3>
-    <div id="adminSupport">${(d.support_messages||[]).map(m=>`<div class="rate" style="flex-direction:column;align-items:stretch">
-      <span>${m.status==='open'?'🟠':'✅'} <b>@${esc(m.username||m.user_id)}</b> <span class="small">id ${m.user_id} · ${esc(m.source||'')} · ${new Date(m.created_at*1000).toLocaleString()}</span><br>${esc(m.message)}
-      ${m.reply_text?`<br><span class="small">↩️ You: ${esc(m.reply_text)}</span>`:''}</span>
-      <textarea id="supReply-${m.id}" rows="2" placeholder="Reply to @${esc(m.username||m.user_id)}…"></textarea>
-      <button class="btn2" onclick="adminSupportReply(${m.id})">💬 Send reply</button></div>`).join('')
-      || '<p class="muted">No support messages yet.</p>'}</div>
-    <h3 style="margin-top:14px">👥 Users (${(d.users||[]).length})</h3>
+    <div id="adminSupport"><p class="muted">Loading support inbox…</p></div>
+    <h3 style="margin-top:14px">👥 Users</h3>
     <input id="userSearch" placeholder="🔎 Search username / name / ID" oninput="renderAdminUsers()">
     <div class="row"><input id="trustUserId" type="number" placeholder="User ID (tap a user)">
       <input id="trustDelta" type="number" placeholder="Trust +/- points"></div>
     <button class="btn2" onclick="adminTrust()">🛡 Adjust trust</button>
-    <div id="adminUsers" style="margin-top:8px"></div>
+    <div id="adminUsers" style="margin-top:8px"><p class="muted">Open this section to load users…</p></div>
     <h3 style="margin-top:14px">🏦 My addresses & UIDs</h3>
     <p class="small">Escrow hold, Buy-from-Desk payment and Advertise payment details. Changes apply to new orders/escrows immediately. Token deposit addresses are edited per token below (✏️ Edit).</p>
     ${[['escrow_mpesa','🤝 Escrow M-Pesa number'],['escrow_bsc','🤝 Escrow USDT BSC address'],
@@ -908,7 +911,7 @@ async function loadAdmin(){
       <input id="rpNewCode" placeholder="Code"></div>
     <input id="rpExpiry" type="number" placeholder="Expiry hours (optional)">
     <button class="btn" onclick="adminRP()">Create red packet</button>
-    <div style="margin-top:8px">${packets}</div>
+    <div id="adminPackets" style="margin-top:8px">${packets}</div>
     <h3 style="margin-top:14px">🪙 Add new token / exchange USDT</h3>
     <p class="small">Works for Sell + Buy. Unlisted sells at buy price + spread; market at market ±5%; exchange USDT &amp; stable/USDC sell at live USD/KES. Add as Coming soon now, open live later below.</p>
     <div class="row"><input id="newSym" placeholder="Symbol e.g. NEW1 / USDT-KRAKEN" style="text-transform:uppercase">
@@ -997,8 +1000,7 @@ async function loadAdmin(){
         ?.map(([a,label])=>`<button class="btn2" onclick="adminEscrow('${esc(d.escrow.id)}','${a}')">${label}</button>`).join('')
         || '<span class="small">Waiting for the other person to join — no admin action yet.</span>'}</div>`
       : '<p class="muted">No active escrow.</p>'}
-    ${(d.escrows_recent||[]).length?'<p class="small" style="margin-top:8px">Recent: '+
-      d.escrows_recent.slice(0,8).map(e=>esc(e.id)+' '+esc(e.status)+' $'+Number(e.amount_usd).toFixed(2)).join(' · ')+'</p>':''}
+    <div id="escrowsRecent"><p class="small" style="margin-top:8px">Recent escrows load when this section opens…</p></div>
     <h3 style="margin-top:14px">📣 Advertise (${d.advertise.users}/${d.advertise.min_users} users · ${d.advertise.open?'OPEN':'CLOSED'})</h3>
     <div class="row">
       <button class="btn2" onclick="adminAdToggle('auto')">Auto (250+)</button>
@@ -1029,11 +1031,64 @@ async function loadAdmin(){
   Object.keys(drafts).forEach(id=>{ if ($(id) && drafts[id] !== '' &&
     !(window._draftClear||[]).includes(id)) $(id).value=drafts[id]; });
   window._draftClear = [];
-  renderAdminOrders(); renderAdminUsers(); collapseAdmin();
+  collapseAdmin();
+  // support is open by default; any other section left open reloads too
+  const openKeys = Object.keys(window._admOpen||{})
+    .filter(k=>window._admOpen[k]);
+  if (!Object.keys(window._admOpen||{}).some(k=>k.includes('Support inbox')
+      && window._admOpen[k]===false)) loadAdminSection('support');
+  [['All orders','orders'],['Users','users'],['Escrow control','escrows'],
+   ['Create red packet','packets']].forEach(([label,sec])=>{
+     if (openKeys.some(k=>k.includes(label))) loadAdminSection(sec); });
   setNewTokenStatus(window._newTokenStatus || 'soon');
   newTokenTypeHint();
   adminStockChange();
   adminRateChange();
+}
+function adminPacketsHtml(list){
+  return (list||[]).map(p => `<div class="rate"><span>🧧 <b>${esc(p.code)}</b>
+    $${Number(p.pool_usd).toFixed(2)} ${esc(p.mode)} · ${p.claimed_count}/${p.max_users} claimed
+    <br><span class="small">${p.claims_lazy ? 'claims load when section opens'
+      : p.claims.map(c=>'@'+esc(c.username||c.user_id)+' $'+Number(c.amount_usd).toFixed(2)).join(', ')}</span></span></div>`).join('')
+    || '<p class="muted">No red packets yet.</p>';
+}
+function renderAdminSupport(){
+  const el=$('adminSupport'); if(!el) return;
+  const list=(window._adminData||{}).support_messages||[];
+  el.innerHTML = list.map(m=>`<div class="rate" style="flex-direction:column;align-items:stretch">
+      <span>${m.status==='open'?'🟠':'✅'} <b>@${esc(m.username||m.user_id)}</b> <span class="small">id ${m.user_id} · ${esc(m.source||'')} · ${new Date(m.created_at*1000).toLocaleString()}</span><br>${esc(m.message)}
+      ${m.reply_text?`<br><span class="small">↩️ You: ${esc(m.reply_text)}</span>`:''}</span>
+      <textarea id="supReply-${m.id}" rows="2" placeholder="Reply to @${esc(m.username||m.user_id)}…"></textarea>
+      <button class="btn2" onclick="adminSupportReply(${m.id})">💬 Send reply</button></div>`).join('')
+      || '<p class="muted">No support messages yet.</p>';
+}
+async function loadAdminSection(name){
+  window._admLoaded = window._admLoaded || {};
+  window._admLoading = window._admLoading || {};
+  if (window._admLoaded[name] || window._admLoading[name]) return;
+  window._admLoading[name] = true;
+  const targets = {orders:'adminOrdersAll', users:'adminUsers',
+    support:'adminSupport', escrows:'escrowsRecent', packets:'adminPackets'};
+  const el = $(targets[name]);
+  if (el && name!=='packets') el.innerHTML = '<p class="muted">⏳ Loading…</p>';
+  try{
+    const d = await api('/api/admin/section?name=' + name);
+    Object.assign(window._adminData = window._adminData || {}, d);
+    window._admLoaded[name] = true;
+    if (name==='orders') renderAdminOrders();
+    else if (name==='users') renderAdminUsers();
+    else if (name==='support') renderAdminSupport();
+    else if (name==='packets' && $('adminPackets'))
+      $('adminPackets').innerHTML = adminPacketsHtml(d.red_packets);
+    else if (name==='escrows' && $('escrowsRecent'))
+      $('escrowsRecent').innerHTML = (d.escrows_recent||[]).length
+        ? '<p class="small" style="margin-top:8px">Recent: ' +
+          d.escrows_recent.slice(0,8).map(e=>esc(e.id)+' '+esc(e.status)+' $'+Number(e.amount_usd).toFixed(2)).join(' · ') + '</p>'
+        : '<p class="small" style="margin-top:8px">No escrows yet.</p>';
+  }catch(e){
+    if (el) el.innerHTML = `<p class="muted">⚠️ Failed to load: ${esc(e.message)}</p>
+      <button class="btn2" onclick="loadAdminSection('${name}')">↻ Retry</button>`;
+  }finally{ window._admLoading[name] = false; }
 }
 function collapseAdmin(){
   const body=$('adminBody'); if(!body) return;
@@ -1050,11 +1105,18 @@ function collapseAdmin(){
       const next=n.nextSibling; det.appendChild(n); n=next; }
     det.open = key in window._admOpen ? window._admOpen[key]
       : /Pending orders|Support inbox/.test(key);
-    det.addEventListener('toggle',()=>{ window._admOpen[key]=det.open; });
+    det.addEventListener('toggle',()=>{ window._admOpen[key]=det.open;
+      if (det.open){ const sec = key.includes('All orders') ? 'orders'
+        : key.includes('Users') ? 'users'
+        : key.includes('Support inbox') ? 'support'
+        : key.includes('Escrow control') ? 'escrows'
+        : key.includes('Create red packet') ? 'packets' : null;
+        if (sec) loadAdminSection(sec); } });
   });
 }
 function renderAdminOrders(){
   const el=$('adminOrdersAll'); if(!el) return;
+  if (!(window._admLoaded||{}).orders) return loadAdminSection('orders');
   const f=$('orderFilter') ? $('orderFilter').value : (window._orderFilter||'all');
   window._orderFilter=f;
   const rows=((window._adminData||{}).orders_all||[])
@@ -1080,6 +1142,7 @@ async function adminProof(id){ try{
  }catch(e){ toast('❌ '+e.message); } }
 function renderAdminUsers(){
   const el=$('adminUsers'); if(!el) return;
+  if (!(window._admLoaded||{}).users) return loadAdminSection('users');
   const q=($('userSearch')?$('userSearch').value:'').trim().toLowerCase();
   const rows=((window._adminData||{}).users||[]).filter(u=>!q ||
     String(u.id).includes(q) || (u.username||'').toLowerCase().includes(q) ||
