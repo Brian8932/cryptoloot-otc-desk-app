@@ -49,8 +49,8 @@ IMAGE_MAX_BYTES = 500 * 1024
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
-1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Pricing: unlisted tokens (SDA, RUBI, VERY, ITLG, MEC, ATOK) sell at the desk buy price plus a spread (default 25%) — e.g. desk buys SDA at KSh 2.3, desk sells SDA at KSh 2.875. Market tokens: PI — the desk buys at the live market price in KSh minus KSh 2 per PI and sells at market plus KSh 2; WLD — minus/plus KSh 5 per WLD; other listed/market tokens buy/sell at market minus/plus their set discount (default 5%). SLC is priced from the live market: the desk pays KSh 105 per $1 worth when buying and sells at live market +5%. Exchange USDT (Binance/OKX/Bybit/Gate/MEXC) and Airtm/Silencio USDC sell at the live USD→KES market rate, never above market (desk buy tiers are shown in Rates). Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
-2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Market-priced assets (PI, WLD, SLC) and ATOK especially. Conversion: $1 = KSh __USD_KES__. SLC is priced from the live SLC/USDT market price and the desk pays KSh 105 per $1 worth of SLC (e.g. SLC worth $2 pays KSh 210). Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
+1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Desk prices may differ from market prices. The quote shown before you confirm is the final price you receive or pay for that order. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
+2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Some assets (e.g. PI, WLD, SLC, ATOK) move especially fast. Conversion: $1 = KSh __USD_KES__. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
 5. Payout goes only to the M-Pesa number / Binance UID / USDT wallet you submitted. Wrong details you submitted are your responsibility.
@@ -939,9 +939,8 @@ def kes_rate_display(kes):
 
 def slc_display(market_usd=None):
     m = market_usd if market_usd is not None else slc_market_price_usd()
-    return (f"SLC market ≈ {fmt_price(m)} · we pay KSh {SLC_KES_PER_USD:g} "
-            f"per $1 worth (≈KSh {m * SLC_KES_PER_USD:.4f} "
-            f"(≈{fmt_usd_equiv(m * SLC_KES_PER_USD)})/SLC)")
+    kes = m * SLC_KES_PER_USD
+    return f"KSh {kes:.4f} (\u2248{fmt_usd_equiv(kes)}) each"
 
 
 # Market-token discount: % of market OR flat KSh off the market KSh price
@@ -1060,15 +1059,10 @@ def quote(tok, amount):
         p = token_price(tok)
         if p is None:
             return None
-        m = market_price_usd(_tok(tok, "market_id"))
-        dtype, dval = _discount_spec(tok)
         total_usd = amount * p
         return {"price_usd": p, "total_usd": total_usd,
                 "total_kes": total_usd * USD_KES,
-                "display": (f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each"
-                            f" \u00b7 {_discount_label(tok, market_usd=m)}"),
-                "discount_type": dtype, "discount_value": dval,
-                "effective_discount_pct": _effective_discount_pct(tok, m)}
+                "display": f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each"}
     p = token_price(tok)
     if p is None:
         return None
@@ -1094,12 +1088,7 @@ def price_display(tok):
         return kes_rate_display(tok["price_kes"]) if tok.get("price_kes") else "rate updating"
     p = token_price(tok)
     if p and pricing == "market":
-        m = _market_usd(tok)
-        if m:
-            return (f"market \u2248 KSh {m * USD_KES:,.2f} \u00b7 we pay "
-                    f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each "
-                    f"({_discount_label(tok, market_usd=m)})")
-        return f"we pay {fmt_price(p)} each ({_discount_label(tok)})"
+        return f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each"
     return fmt_price(p) + " each" if p else "rate updating"
 
 
@@ -1128,9 +1117,17 @@ def price_short(tok):
                     else f"KSh {lo:g}–{hi:g} per $1")
         return "rate updating"
     if tok.get("symbol") == "SLC":
-        return f"KSh {SLC_KES_PER_USD:g} per $1 worth"
+        m = _cached_market_usd(tok)
+        return slc_display(m) if m else "rate updating"
     if pricing == "market":
-        return _discount_label(tok)
+        # final price only, from cache (rates price_display warms it;
+        # admin overview must never fetch)
+        m = _cached_market_usd(tok)
+        if not m:
+            return "rate updating"
+        p = _market_buy_usd(tok, m)
+        return (f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each"
+                if p else "rate updating")
     return price_display(tok)
 
 
@@ -1421,14 +1418,10 @@ def buy_unit_price_usd(tok):
 def buy_price_display(tok):
     kind = sell_pricing_kind(tok)
     if kind == "fx":
-        return (f"KSh {_trim_num(fx_usd_kes(), 2)} per $1 "
-                f"(live USD/KES market rate)")
+        return f"KSh {_trim_num(fx_usd_kes(), 2)} per $1"
     unit = buy_unit_price_usd(tok)
     if unit is None:
         return "rate updating"
-    if kind == "market":
-        return (f"KSh {_trim_num(unit * USD_KES)} (\u2248{fmt_price(unit)}) "
-                f"each \u00b7 {_discount_label(tok, '+', _market_usd(tok))}")
     return f"KSh {_trim_num(unit * USD_KES)} (\u2248{fmt_usd_equiv(unit * USD_KES)}) each"
 
 
@@ -1438,7 +1431,7 @@ def buy_quote(tok, amount):
         fx = fx_usd_kes()
         return {"price_usd": 1.0, "total_usd": float(amount),
                 "total_kes": float(amount) * fx,
-                "display": buy_price_display(tok), "spread_pct": 0,
+                "display": buy_price_display(tok),
                 "pricing_kind": kind, "fx_usd_kes": fx}
     unit = buy_unit_price_usd(tok)
     if unit is None:
@@ -1447,13 +1440,6 @@ def buy_quote(tok, amount):
     return {"price_usd": unit, "total_usd": total_usd,
             "total_kes": total_usd * USD_KES,
             "display": buy_price_display(tok),
-            "spread_pct": buy_spread_pct() if kind == "unlisted"
-            else _market_pct(tok, _market_usd(tok)),
-            "discount_type": _discount_spec(tok)[0] if kind == "market" else None,
-            "discount_value": _discount_spec(tok)[1] if kind == "market" else None,
-            "effective_discount_pct": (
-                _effective_discount_pct(tok, _market_usd(tok))
-                if kind == "market" else None),
             "pricing_kind": kind}
 
 
@@ -1679,7 +1665,7 @@ def _price_display_light(t):
     return price_display(t)  # kes/tiered/usd: stored values only, no fetch
 
 
-def token_public(t, liq=None, counts=None, light=False):
+def token_public(t, liq=None, counts=None, light=False, admin=False):
     stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
             "token_type": token_type(t), "status": token_status(t),
@@ -1689,16 +1675,16 @@ def token_public(t, liq=None, counts=None, light=False):
             "price_usd": _tok(t, "price_usd", 0), "market_id": _tok(t, "market_id"),
             "price_display": _price_display_light(t) if light else price_display(t),
             "price_short": price_short(t),
-            "discount_type": _discount_spec(t)[0],
-            "discount_value": _discount_spec(t)[1],
-            "discount_pct": _discount_spec(t)[1]
-                if _discount_spec(t)[0] == "pct" else None,
-            "discount_kes": _discount_spec(t)[1]
-                if _discount_spec(t)[0] == "kes" else None,
-            "effective_discount_pct": (
-                round(_effective_discount_pct(t, _cached_market_usd(t)), 4)
-                if _effective_discount_pct(t, _cached_market_usd(t))
-                is not None else None),
+            **({"discount_type": _discount_spec(t)[0],
+                "discount_value": _discount_spec(t)[1],
+                "discount_pct": _discount_spec(t)[1]
+                    if _discount_spec(t)[0] == "pct" else None,
+                "discount_kes": _discount_spec(t)[1]
+                    if _discount_spec(t)[0] == "kes" else None,
+                "effective_discount_pct": (
+                    round(_effective_discount_pct(t, _cached_market_usd(t)), 4)
+                    if _effective_discount_pct(t, _cached_market_usd(t))
+                    is not None else None)} if (admin or light) else {}),
             "liquidity": stock, "in_stock": stock > 0 and token_is_live(t),
             "change_24h_pct": None if light else market_change_24h(t),
             "completed_orders": (counts or {}).get(t["symbol"], 0),
@@ -2000,12 +1986,10 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/rates":
             _toks, _c = rates_tokens_sorted()
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
-                               "spread_pct": buy_spread_pct(),
                                "tokens": [token_public(t, buy_liquidity_map(), _c)
                                           for t in _toks]})
         if path == "/api/buy":
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
-                               "spread_pct": buy_spread_pct(),
                                "assets": buy_assets_public()})
         if path == "/api/orders":
             return self._json({"orders": q(
@@ -2133,7 +2117,7 @@ class handler(BaseHTTPRequestHandler):
                            "paid_kes": paid["kes"],
                            "users": (stats or {}).get("users", 0)},
                 "tokens": safe("tokens", lambda: [
-                    token_public(t, liq_map, {}, light=True)
+                    token_public(t, liq_map, {}, light=True, admin=True)
                     for t in token_rows], []),
                 "red_packets": [dict(p, claims=[], claims_lazy=True)
                                 for p in packets],
@@ -2582,18 +2566,18 @@ class handler(BaseHTTPRequestHandler):
             return self._json({"desk_open": desk_open()})
         if path == "/api/admin/tokens":
             t = create_token(data)
-            return self._json({"ok": True, "token": token_public(t),
-                               "tokens": [token_public(x) for x in all_tokens()]})
+            return self._json({"ok": True, "token": token_public(t, admin=True),
+                               "tokens": [token_public(x, admin=True) for x in all_tokens()]})
         if path == "/api/admin/tokens/status":
             action = data.get("action") or data.get("status") or (
                 "show" if data.get("active") else "hide")
             t = set_token_status(data.get("symbol", ""), action)
-            return self._json({"ok": True, "token": token_public(t),
-                               "tokens": [token_public(x) for x in all_tokens()]})
+            return self._json({"ok": True, "token": token_public(t, admin=True),
+                               "tokens": [token_public(x, admin=True) for x in all_tokens()]})
         if path == "/api/admin/tokens/edit":
             t = update_token(data)
-            return self._json({"ok": True, "token": token_public(t),
-                               "tokens": [token_public(x) for x in all_tokens()]})
+            return self._json({"ok": True, "token": token_public(t, admin=True),
+                               "tokens": [token_public(x, admin=True) for x in all_tokens()]})
         if path == "/api/admin/texts":
             texts = save_editable_text(str(data.get("key", "")),
                                        data.get("value"),
