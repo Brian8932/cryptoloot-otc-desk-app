@@ -837,7 +837,7 @@ async function loadAdmin(){
       <input id="admUsd" type="number" placeholder="USD each"></div>
     <button class="btn2" onclick="adminRate()">Save rate</button>
     <h3 style="margin-top:14px">🛒 Buy from Desk — unlisted spread & stock</h3>
-    <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK). PI/WLD/SLC sell at market +5%; exchange USDT &amp; USDC at live USD/KES. Stock reserved on buy order, restored on cancel/reject, decremented when paid.</p>
+    <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK). PI/WLD/SLC sell at market +5%; exchange USDT &amp; USDC at live USD/KES. Stock grows automatically when you mark a sell-to-desk order Paid (+amount you bought). Reserved on buy order, restored on cancel/reject, deducted when a buy order is paid. Save stock only to correct/set a starting amount.</p>
     <div class="row"><input id="buySpread" type="number" placeholder="Spread %" value="${d.buy_spread_pct ?? 25}">
       <button class="btn2" onclick="adminBuySpread()">Save spread %</button></div>
     <label>Stock asset</label>
@@ -916,7 +916,7 @@ function adminStockChange(){
   const l = (window._buyLiquidity || []).find(x => x.symbol === sel.value);
   const cur = l ? l.cap_amount : 0;
   if ($('stockCurrent')) $('stockCurrent').textContent =
-    'Current stock for ' + sel.value + ': ' + cur + ' (deducts when a buy order is paid, restored on cancel/reject)';
+    'Current stock for ' + sel.value + ': ' + cur + ' (auto-adds when you buy from a user and mark Paid; deducts when a buy order is paid, restored on cancel/reject)';
   if ($('liqCap')) $('liqCap').value = cur;
 }
 async function adminLiquidity(){ const sym = $('stockSymbol').value;
