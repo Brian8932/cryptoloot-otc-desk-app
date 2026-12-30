@@ -61,6 +61,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 14. 🛡 Trust score & levels: every user starts at 500/1000 trust. Completed sells, escrows, tasks and referrals raise your trust and XP/level; cancelled/rejected orders, lost disputes and abuse lower trust. Banned users drop to 0. Admin may adjust trust for abuse or mistakes. Trust/levels are reputation only — they are not money and cannot be withdrawn or transferred.
 15. By creating an order, claiming a red packet or task, opening/joining an escrow or submitting an advert you accept these terms.
 
+© 2027 CryptoLoot OTC Desk. All rights reserved.
 """
 
 TERMS = TERMS.replace("__USD_KES__", f"{USD_KES:g}")
