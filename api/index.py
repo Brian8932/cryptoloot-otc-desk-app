@@ -49,7 +49,7 @@ IMAGE_MAX_BYTES = 500 * 1024
 TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
-1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Pricing: unlisted tokens (SDA, RUBI, VERY, ITLG, MEC, ATOK) sell at the desk buy price plus a spread (default 25%) — e.g. desk buys SDA at KSh 2.3, desk sells SDA at KSh 2.875. Market tokens PI/WLD: the desk buys at live market −5% and sells at live market +5%. SLC is priced from the live market: the desk pays KSh 105 per $1 worth when buying and sells at live market +5%. Exchange USDT (Binance/OKX/Bybit/Gate/MEXC) and Airtm/Silencio USDC sell at the live USD→KES market rate, never above market (desk buy tiers are shown in Rates). Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
+1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Pricing: unlisted tokens (SDA, RUBI, VERY, ITLG, MEC, ATOK) sell at the desk buy price plus a spread (default 25%) — e.g. desk buys SDA at KSh 2.3, desk sells SDA at KSh 2.875. Market tokens: PI — the desk buys at the live market price in KSh minus KSh 2 per PI and sells at market plus KSh 2; WLD — minus/plus KSh 5 per WLD; other listed/market tokens buy/sell at market minus/plus their set discount (default 5%). SLC is priced from the live market: the desk pays KSh 105 per $1 worth when buying and sells at live market +5%. Exchange USDT (Binance/OKX/Bybit/Gate/MEXC) and Airtm/Silencio USDC sell at the live USD→KES market rate, never above market (desk buy tiers are shown in Rates). Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the M-Pesa number / USDT BSC address shown for your order, submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
 2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Market-priced assets (PI, WLD, SLC) and ATOK especially. Conversion: $1 = KSh __USD_KES__. SLC is priced from the live SLC/USDT market price and the desk pays KSh 105 per $1 worth of SLC (e.g. SLC worth $2 pays KSh 210). Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
@@ -252,6 +252,8 @@ def ensure_schema():
         "symbol TEXT PRIMARY KEY, cap_amount REAL DEFAULT 0,"
         "buy_price_usd REAL DEFAULT 0, updated_at INTEGER)",
         "ALTER TABLE tokens ADD COLUMN token_type TEXT DEFAULT ''",
+        "ALTER TABLE tokens ADD COLUMN discount_kes REAL DEFAULT 0",
+        "ALTER TABLE tokens ADD COLUMN discount_type TEXT DEFAULT ''",
         "ALTER TABLE tokens ADD COLUMN status TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN restricted INTEGER DEFAULT 0",
         "ALTER TABLE users ADD COLUMN device_hash TEXT DEFAULT ''",
@@ -942,13 +944,82 @@ def slc_display(market_usd=None):
             f"(≈{fmt_usd_equiv(m * SLC_KES_PER_USD)})/SLC)")
 
 
+# Market-token discount: % of market OR flat KSh off the market KSh price
+# (market USD x USD_KES). PI = flat KSh 2, WLD = flat KSh 5 (2026-12-31,
+# replacing the old flat 5%); other market tokens default 5%. Stored per
+# token in discount_type ('pct'|'kes') + discount_pct / discount_kes.
+# Legacy rows with no discount_type: PI/WLD read as their flat defaults,
+# others as discount_pct (or 5) -- so the live DB needs no data migration,
+# and an explicit Admin choice always wins over the defaults.
+MARKET_FLAT_KES_DEFAULTS = {"PI": 2.0, "WLD": 5.0}
+
+
+def _discount_spec(tok):
+    """(type, value): 'kes' flat KSh or 'pct' percent, effective for tok."""
+    dtype = str(_tok(tok, "discount_type", "") or "").strip().lower()
+    if dtype in ("kes", "flat", "flat_kes"):
+        return "kes", float(_tok(tok, "discount_kes", 0) or 0)
+    if dtype in ("pct", "percent", "%"):
+        return "pct", float(_tok(tok, "discount_pct", 0) or 0)
+    sym = str(_tok(tok, "symbol", "") or "").upper()
+    if sym in MARKET_FLAT_KES_DEFAULTS:
+        return "kes", MARKET_FLAT_KES_DEFAULTS[sym]
+    return "pct", float(_tok(tok, "discount_pct", 0) or 5)
+
+
+def _discount_kes_amount(tok, market_usd):
+    """Discount/premium in KSh per unit at the given market USD price."""
+    dtype, val = _discount_spec(tok)
+    return val if dtype == "kes" else market_usd * USD_KES * val / 100.0
+
+
+def _effective_discount_pct(tok, market_usd=None):
+    """Discount as % of market (for Admin info); None if flat + no price."""
+    dtype, val = _discount_spec(tok)
+    if dtype == "pct":
+        return val
+    if market_usd:
+        return val / (market_usd * USD_KES) * 100.0
+    return None
+
+
+def _discount_label(tok, sign="\u2212", market_usd=None):
+    dtype, val = _discount_spec(tok)
+    if dtype == "pct":
+        return f"market {sign}{val:g}%"
+    eff = _effective_discount_pct(tok, market_usd)
+    return (f"market {sign}KSh {val:g}"
+            + (f" (\u2248{eff:.2f}%)" if eff is not None else ""))
+
+
+def _market_buy_usd(tok, market_usd):
+    """USD/unit the desk PAYS: market KSh minus discount, back to USD.
+    None when a flat discount would wipe out the price (rate updating)."""
+    kes = market_usd * USD_KES - _discount_kes_amount(tok, market_usd)
+    return kes / USD_KES if kes > 0 else None
+
+
+def _market_sell_usd(tok, market_usd):
+    """USD/unit the desk SELLS at: market KSh plus the same discount."""
+    kes = market_usd * USD_KES + _discount_kes_amount(tok, market_usd)
+    return kes / USD_KES
+
+
+def _cached_market_usd(tok):
+    """Last fetched market USD (no network) or None; for effective %."""
+    sym = str(_tok(tok, "symbol", "") or "").upper()
+    key = "SLCUSDT" if sym == "SLC" else _tok(tok, "market_id")
+    hit = _price_cache.get(key) if key else None
+    return hit[1] if hit and time.time() - hit[0] < 300 else None
+
+
 def token_price(tok):
     if tok.get("symbol") == "SLC":
         return slc_market_price_usd() * SLC_KES_PER_USD / USD_KES
     pricing = tok.get("pricing") or "usd"
     if pricing == "market" and tok.get("market_id"):
         m = market_price_usd(tok["market_id"])
-        return None if m is None else m * (1 - (tok.get("discount_pct") or 0) / 100.0)
+        return None if m is None else _market_buy_usd(tok, m)
     if pricing == "kes":
         return (tok["price_kes"] / USD_KES) if tok.get("price_kes") else None
     if pricing == "tiered_kes":
@@ -985,6 +1056,19 @@ def quote(tok, amount):
         return {"price_usd": tok["price_kes"] / USD_KES,
                 "total_usd": total_kes / USD_KES, "total_kes": total_kes,
                 "display": kes_rate_display(tok["price_kes"])}
+    if pricing == "market" and _tok(tok, "market_id"):
+        p = token_price(tok)
+        if p is None:
+            return None
+        m = market_price_usd(_tok(tok, "market_id"))
+        dtype, dval = _discount_spec(tok)
+        total_usd = amount * p
+        return {"price_usd": p, "total_usd": total_usd,
+                "total_kes": total_usd * USD_KES,
+                "display": (f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each"
+                            f" \u00b7 {_discount_label(tok, market_usd=m)}"),
+                "discount_type": dtype, "discount_value": dval,
+                "effective_discount_pct": _effective_discount_pct(tok, m)}
     p = token_price(tok)
     if p is None:
         return None
@@ -1009,9 +1093,13 @@ def price_display(tok):
     if pricing == "kes":
         return kes_rate_display(tok["price_kes"]) if tok.get("price_kes") else "rate updating"
     p = token_price(tok)
-    if p and tok.get("pricing") == "market":
-        disc = (tok.get("discount_pct") or 0) / 100.0
-        return f"market \u2248 {fmt_price(p / (1 - disc))} \u00b7 we pay {fmt_price(p)} each"
+    if p and pricing == "market":
+        m = _market_usd(tok)
+        if m:
+            return (f"market \u2248 KSh {m * USD_KES:,.2f} \u00b7 we pay "
+                    f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each "
+                    f"({_discount_label(tok, market_usd=m)})")
+        return f"we pay {fmt_price(p)} each ({_discount_label(tok)})"
     return fmt_price(p) + " each" if p else "rate updating"
 
 
@@ -1042,14 +1130,16 @@ def price_short(tok):
     if tok.get("symbol") == "SLC":
         return f"KSh {SLC_KES_PER_USD:g} per $1 worth"
     if pricing == "market":
-        return f"market −{(tok.get('discount_pct') or 0):g}%"
+        return _discount_label(tok)
     return price_display(tok)
 
 
 # Sell-side pricing classes (2026-12-30 correction):
 # - unlisted (SDA/RUBI/VERY/ITLG/MEC/ATOK): desk buy price + spread (25%)
-# - market (PI/WLD/SLC): desk sells at live market +5% (buys market -5%;
-#   SLC buy side keeps KSh105 per $1 worth as set by Admin)
+# - market (PI/WLD/SLC + listed): desk buys market minus the token's
+#   discount and sells market plus it -- PI flat KSh 2, WLD flat KSh 5,
+#   other market tokens 5% unless Admin sets %/flat per token;
+#   SLC buy side keeps KSh105 per $1 worth as set by Admin (sell +5%)
 # - fx (exchange USDT, Airtm/Silencio USDC): desk sells at the live
 #   USD->KES market rate, never above market; buy tiers unchanged.
 UNLISTED_SYMBOLS = {"SDA", "RUBI", "VERY", "ITLG", "MEC", "ATOK"}
@@ -1165,15 +1255,38 @@ def build_token_row(data):
         status = "soon"
     if status not in ("live", "soon"):
         raise ValueError("Status must be Live now or Coming soon.")
+    # Market discount: % of market or flat KSh off market KSh price.
+    dtype = str(data.get("discount_type") or "").strip().lower()
+    dtype = {"kes": "kes", "flat": "kes", "flat_kes": "kes",
+             "pct": "pct", "percent": "pct", "%": "pct"}.get(dtype, dtype)
+    if dtype not in ("", "pct", "kes"):
+        raise ValueError("Discount type must be % (pct) or flat KSh (kes).")
+    def _pick(*keys):
+        for k in keys:
+            if data.get(k) not in (None, ""):
+                return data[k]
+        return None
     try:
         min_amount = float(data.get("min_amount") or data.get("min") or 0)
-        discount = float(data.get("discount_pct") or 5)
+        raw_disc = _pick("discount_value", "discount_kes", "discount_pct")
+        if raw_disc is not None:
+            discount = float(raw_disc)
+            if not dtype:
+                dtype = "kes" if _pick("discount_kes") is not None else "pct"
+        elif symbol in MARKET_FLAT_KES_DEFAULTS and ttype == "market" \
+                and dtype != "pct":
+            dtype, discount = "kes", MARKET_FLAT_KES_DEFAULTS[symbol]
+        else:
+            dtype = dtype or "pct"
+            discount = 5.0 if dtype == "pct" else 0.0
     except Exception:
         raise ValueError("Minimum amount / discount must be numbers.")
     if min_amount < 0:
         raise ValueError("Minimum sell amount cannot be negative.")
-    if not (0 <= discount <= 50):
+    if dtype == "pct" and not (0 <= discount <= 50):
         raise ValueError("Market discount must be 0-50%.")
+    if dtype == "kes" and not (0 <= discount <= 10000):
+        raise ValueError("Flat KSh discount must be KSh 0-10,000.")
     market_id = str(data.get("market_id") or data.get("market_symbol")
                     or "").strip().lower()[:80]
     if market_id and not _re.fullmatch(r"[a-z0-9][a-z0-9-]*", market_id):
@@ -1221,7 +1334,9 @@ def build_token_row(data):
            "category": "soon" if status == "soon" else _TYPE_CATEGORY[ttype],
            "pricing": pricing, "price_kes": price_kes, "price_usd": price_usd,
            "tiers": tiers, "market_id": market_id or None,
-           "discount_pct": discount if ttype == "market" else 0,
+           "discount_pct": discount if ttype == "market" and dtype == "pct" else 0,
+           "discount_kes": discount if ttype == "market" and dtype == "kes" else 0,
+           "discount_type": dtype if ttype == "market" else "",
            "min_amount": min_amount, "max_amount": 0,
            "deposit_info": deposit,
            "referral_eligible": 0 if ttype in ("exchange", "stable") else 1,
@@ -1267,9 +1382,11 @@ def _market_usd(tok):
     return market_price_usd(mid) if mid else None
 
 
-def _market_pct(tok):
+def _market_pct(tok, market_usd=None):
+    """Effective discount % (flat KSh converted at current market)."""
     try:
-        return float(_tok(tok, "discount_pct", 0) or 5)
+        eff = _effective_discount_pct(tok, market_usd)
+        return float(eff) if eff is not None else 0.0
     except Exception:
         return 5.0
 
@@ -1282,14 +1399,19 @@ def buy_unit_price_usd(tok):
     if kind == "market":
         m = _market_usd(tok)
         if m is not None:
-            return m * (1 + _market_pct(tok) / 100.0)
+            return _market_sell_usd(tok, m)
         # Market token with no market ID: admin-entered price is the
-        # market-5% buy price, so sell at the matching market+5%.
+        # desk buy price (market minus discount), so sell at market
+        # plus the same discount: pct -> x(1+p)/(1-p); flat KSh ->
+        # buy price + 2 x flat (buy = market-flat, sell = market+flat).
         q = quote(tok, max(float(_tok(tok, "min_amount", 0) or 0), 1))
         if q is None:
             return None
-        pct = _market_pct(tok) / 100.0
-        return q["price_usd"] * (1 + pct) / (1 - pct)
+        dtype, dval = _discount_spec(tok)
+        if dtype == "kes":
+            return q["price_usd"] + 2 * dval / USD_KES
+        pct = dval / 100.0
+        return q["price_usd"] * (1 + pct) / (1 - pct) if pct < 1 else None
     q = quote(tok, max(float(_tok(tok, "min_amount", 0) or 0), 1))
     if q is None:
         return None
@@ -1305,8 +1427,8 @@ def buy_price_display(tok):
     if unit is None:
         return "rate updating"
     if kind == "market":
-        return (f"{fmt_price(unit)} (\u2248KSh {_trim_num(unit * USD_KES)}) "
-                f"each \u00b7 market +{_market_pct(tok):g}%")
+        return (f"KSh {_trim_num(unit * USD_KES)} (\u2248{fmt_price(unit)}) "
+                f"each \u00b7 {_discount_label(tok, '+', _market_usd(tok))}")
     return f"KSh {_trim_num(unit * USD_KES)} (\u2248{fmt_usd_equiv(unit * USD_KES)}) each"
 
 
@@ -1326,7 +1448,12 @@ def buy_quote(tok, amount):
             "total_kes": total_usd * USD_KES,
             "display": buy_price_display(tok),
             "spread_pct": buy_spread_pct() if kind == "unlisted"
-            else _market_pct(tok),
+            else _market_pct(tok, _market_usd(tok)),
+            "discount_type": _discount_spec(tok)[0] if kind == "market" else None,
+            "discount_value": _discount_spec(tok)[1] if kind == "market" else None,
+            "effective_discount_pct": (
+                _effective_discount_pct(tok, _market_usd(tok))
+                if kind == "market" else None),
             "pricing_kind": kind}
 
 
@@ -1430,11 +1557,13 @@ def create_token(data):
                          "or use Coming soon / Live / Hide on it instead.")
     sort = q1("SELECT COALESCE(MAX(sort),-1)+1 s FROM tokens")["s"]
     db.execute("INSERT INTO tokens(symbol,name,category,price_usd,market_id,"
-               "discount_pct,min_amount,max_amount,deposit_info,"
+               "discount_pct,discount_kes,discount_type,min_amount,"
+               "max_amount,deposit_info,"
                "referral_eligible,active,sort,pricing,price_kes,tiers,"
-               "token_type,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               "token_type,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (row["symbol"], row["name"], row["category"], row["price_usd"],
-                row["market_id"], row["discount_pct"], row["min_amount"],
+                row["market_id"], row["discount_pct"], row["discount_kes"],
+                row["discount_type"], row["min_amount"],
                 row["max_amount"], row["deposit_info"],
                 row["referral_eligible"], row["active"], sort, row["pricing"],
                 row["price_kes"], row["tiers"], row["token_type"], row["status"]))
@@ -1500,10 +1629,12 @@ def update_token(data):
               "min_amount": cur["min_amount"],
               "deposit": cur["deposit_info"] or "",
               "market_id": _tok(cur, "market_id") or "",
-              "discount_pct": _tok(cur, "discount_pct", 5) or 5}
+              "discount_type": _discount_spec(cur)[0],
+              "discount_value": _discount_spec(cur)[1]}
     for k in ("name", "token_type", "type", "status", "price", "price_kes",
               "price_usd", "currency", "min_amount", "min", "deposit",
-              "deposit_info", "market_id", "discount_pct"):
+              "deposit_info", "market_id", "discount_pct",
+              "discount_type", "discount_value", "discount_kes"):
         if data.get(k) is not None:
             merged[k] = data[k]
     # Editing a tiered exchange rate via flat price replaces tiers (same as
@@ -1520,11 +1651,13 @@ def update_token(data):
     if data.get("active") is not None:
         active = 1 if data["active"] else 0
     db.execute("UPDATE tokens SET name=?,category=?,price_usd=?,market_id=?,"
-               "discount_pct=?,min_amount=?,deposit_info=?,"
+               "discount_pct=?,discount_kes=?,discount_type=?,"
+               "min_amount=?,deposit_info=?,"
                "referral_eligible=?,active=?,pricing=?,price_kes=?,tiers=?,"
                "token_type=?,status=? WHERE symbol=?",
                (row["name"], row["category"], row["price_usd"],
-                row["market_id"], row["discount_pct"], row["min_amount"],
+                row["market_id"], row["discount_pct"], row["discount_kes"],
+                row["discount_type"], row["min_amount"],
                 row["deposit_info"], row["referral_eligible"], active,
                 row["pricing"], row["price_kes"], row["tiers"],
                 row["token_type"], row["status"], symbol))
@@ -1542,7 +1675,7 @@ def _price_display_light(t):
     if t.get("symbol") == "SLC":
         return f"KSh {SLC_KES_PER_USD:g} per $1 worth (live market)"
     if (t.get("pricing") or "usd") == "market":
-        return f"market −{(t.get('discount_pct') or 0):g}% (live)"
+        return f"{_discount_label(t)} (live)"
     return price_display(t)  # kes/tiered/usd: stored values only, no fetch
 
 
@@ -1556,6 +1689,16 @@ def token_public(t, liq=None, counts=None, light=False):
             "price_usd": _tok(t, "price_usd", 0), "market_id": _tok(t, "market_id"),
             "price_display": _price_display_light(t) if light else price_display(t),
             "price_short": price_short(t),
+            "discount_type": _discount_spec(t)[0],
+            "discount_value": _discount_spec(t)[1],
+            "discount_pct": _discount_spec(t)[1]
+                if _discount_spec(t)[0] == "pct" else None,
+            "discount_kes": _discount_spec(t)[1]
+                if _discount_spec(t)[0] == "kes" else None,
+            "effective_discount_pct": (
+                round(_effective_discount_pct(t, _cached_market_usd(t)), 4)
+                if _effective_discount_pct(t, _cached_market_usd(t))
+                is not None else None),
             "liquidity": stock, "in_stock": stock > 0 and token_is_live(t),
             "change_24h_pct": None if light else market_change_24h(t),
             "completed_orders": (counts or {}).get(t["symbol"], 0),
@@ -2497,9 +2640,23 @@ class handler(BaseHTTPRequestHandler):
             if data.get("price_usd") is not None:
                 db.execute("UPDATE tokens SET price_usd=?, pricing='usd' WHERE symbol=?",
                            (float(data["price_usd"]), sym))
-            if data.get("discount_pct") is not None:
-                db.execute("UPDATE tokens SET discount_pct=? WHERE symbol=?",
-                           (float(data["discount_pct"]), sym))
+            if any(data.get(k) is not None for k in
+                   ("discount_type", "discount_value", "discount_kes",
+                    "discount_pct")):
+                _dt = str(data.get("discount_type") or "").strip().lower()
+                _dt = {"kes": "kes", "flat": "kes", "pct": "pct",
+                       "percent": "pct"}.get(
+                           _dt, "kes" if data.get("discount_kes") is not None
+                           else "pct")
+                _dv = float(next(data[k] for k in
+                                 ("discount_value", "discount_kes",
+                                  "discount_pct") if data.get(k) is not None))
+                if _dv < 0 or (_dt == "pct" and _dv > 50):
+                    raise ValueError("Discount must be 0-50% or flat KSh >= 0.")
+                db.execute("UPDATE tokens SET discount_type=?, discount_kes=?,"
+                           " discount_pct=? WHERE symbol=?",
+                           (_dt, _dv if _dt == "kes" else 0,
+                            _dv if _dt == "pct" else 0, sym))
             if data.get("tiers"):
                 db.execute("UPDATE tokens SET tiers=?, pricing='tiered_kes' WHERE symbol=?",
                            (json.dumps(data["tiers"]), sym))
