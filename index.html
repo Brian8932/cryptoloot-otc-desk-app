@@ -289,12 +289,12 @@ pre{overflow-wrap:anywhere}
     <div class="card">
       <div class="muted">Balance (referrals + red packets + tasks)</div>
       <div class="big" id="balance">$0.00</div>
-      <p class="small">Withdraw from $2 · fee 5% (you receive 95%) · $ USDT BSC (BEP20) address or M-Pesa</p>
+      <p class="small">Withdraw from $2 · fee 5% (you receive 95%) · USDT BSC (BEP20) address or M-Pesa</p>
       <div style="margin-top:14px">
         <label>Amount (USD)</label><input id="wdAmount" type="number" inputmode="decimal" placeholder="2" oninput="wdPreview()">
         <p class="small" id="wdPreview"></p>
         <label>Payout</label>
-        <select id="wdMethod"><option value="bsc">💲 $ USDT BSC (BEP20) address</option>
+        <select id="wdMethod"><option value="bsc">💲 USDT BSC (BEP20) address</option>
         <option value="mpesa">📱 M-Pesa</option></select>
         <label>Detail</label><input id="wdDetail" placeholder="0x… address / M-Pesa number + name">
         <button class="btn" onclick="withdraw()">🏧 Request withdrawal</button>
@@ -752,7 +752,7 @@ async function loadEscrow(){
     if (e.hold_instruction && e.you_are==='seller')
       html += `<p style="margin:10px 0">⏳ Buyer is sending the hold money. <b>Do NOT deliver anything yet.</b></p>`;
     if (['awaiting_payment','proof_submitted','funded'].includes(e.status))
-      html += `<label style="margin-top:12px">Your payout detail (same rail: ${e.method==='bsc'?'$ USDT BSC (BEP20) address':'M-Pesa number + name'})</label>
+      html += `<label style="margin-top:12px">Your payout detail (same rail: ${e.method==='bsc'?'USDT BSC (BEP20) address':'M-Pesa number + name'})</label>
         <input id="escPayout" placeholder="${e.method==='bsc'?'0x…':'0712345678 Mike'}" value="${esc(e.you_are==='seller' ? (e.seller_payout_detail||'') : (e.buyer_payout_detail||''))}">
         <button class="btn2" onclick="escPayout()">Save payout detail</button>`;
     if (e.status==='funded')
@@ -867,7 +867,7 @@ async function loadAdvertise(){
     <input id="adLink" placeholder="https://t.me/…">
     <label>Short description</label>
     <textarea id="adDesc" rows="3" placeholder="What should users do? e.g. Join our channel"></textarea>
-    <label>Pay $${d.cost_usd.toFixed(2)} — ${esc(d.pay_network||'$ USDT BSC (BEP20) only')}:</label>
+    <label>Pay $${d.cost_usd.toFixed(2)} — ${esc(d.pay_network||'USDT BSC (BEP20) only')}:</label>
     <div class="mono">${esc(d.pay_address)}</div>
     <button class="btn2" style="margin:8px 0" onclick="copyText('${esc(d.pay_address)}','Pay address copied')">📋 Copy pay address</button>
     ${paymentMethodsHtml(d.payment_methods)}
@@ -1093,7 +1093,7 @@ async function loadAdmin(){
         <button class="btn2" style="flex:0 0 64px" data-copy="${esc((d.payment_details||{})[k]||'')}" onclick="copyText(this.dataset.copy,'Copied')">📋 Copy</button></div>`).join('')}
     <button class="btn" onclick="adminSavePayment()">💾 Save addresses</button>
     <h4 style="margin:16px 0 4px">💳 Payment methods — extra addresses</h4>
-    <p class="small">Add extra receiving destinations (e.g. Binance UID, ETH ERC20) and tick where users see them: Escrow hold, Buy payment and/or Advertise payment. They show alongside the M-Pesa / $ USDT BSC (BEP20) details above.</p>
+    <p class="small">Add extra receiving destinations (e.g. Binance UID, ETH ERC20) and tick where users see them: Escrow hold, Buy payment and/or Advertise payment. They show alongside the M-Pesa / USDT BSC (BEP20) details above.</p>
     <div class="scroll-box" id="adminPayMethods">${paymentMethodsAdminHtml(d.payment_methods)}</div>
     <input type="hidden" id="pmId" value="">
     <label>Label</label><input id="pmLabel" placeholder="e.g. Binance UID / ETH ERC20">
