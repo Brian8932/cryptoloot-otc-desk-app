@@ -118,6 +118,12 @@ pre{overflow-wrap:anywhere}
 .user-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
 .user-actions button{padding:10px 4px;font-size:13px;line-height:1.25}
 .add-balance{margin-top:8px}
+.brand-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:14px 2px 4px;padding:12px 4px 2px;border-top:1px solid var(--line)}
+.brand-footer .bf-side{display:flex;align-items:center;gap:9px;min-width:0}
+.brand-footer .bf-right{flex-direction:row-reverse;text-align:right}
+.brand-footer img{width:40px;height:40px;object-fit:contain;border-radius:10px;flex:0 0 auto}
+.brand-footer .bf-name{font-weight:800;font-size:13px;line-height:1.25;color:var(--text)}
+.brand-footer .bf-sub{font-size:11px;line-height:1.3;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -165,6 +171,12 @@ pre{overflow-wrap:anywhere}
     </div>
     <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy</h3><div class="scroll-box scroll-tall" id="rates"></div>
       <p class="small" id="ratesNote" style="margin-top:8px"></p></div>
+    <footer class="brand-footer">
+      <div class="bf-side"><img src="logo-main.png" alt="CryptoLoot OTC Desk logo">
+        <div><div class="bf-name">CryptoLoot OTC Desk</div><div class="bf-sub">Since 2026</div></div></div>
+      <div class="bf-side bf-right"><img src="wibrix-logo.png" alt="WIBRIX logo">
+        <div><div class="bf-name">WIBRIX</div><div class="bf-sub">A WIBRIX ENTERPRISES brand</div></div></div>
+    </footer>
   </section>
 
   <!-- SELL -->
@@ -291,6 +303,12 @@ pre{overflow-wrap:anywhere}
       <button class="btn" onclick="sendSupport()">Send to support</button></div>
     <div class="card"><h3>📜 Terms &amp; Conditions</h3><pre class="scroll-box scroll-text" id="terms">Loading…</pre></div>
     <div class="card"><h3>🔒 Privacy Policy</h3><pre class="scroll-box scroll-text" id="privacy">Loading…</pre></div>
+    <footer class="brand-footer">
+      <div class="bf-side"><img src="logo-main.png" alt="CryptoLoot OTC Desk logo">
+        <div><div class="bf-name">CryptoLoot OTC Desk</div><div class="bf-sub">Since 2026</div></div></div>
+      <div class="bf-side bf-right"><img src="wibrix-logo.png" alt="WIBRIX logo">
+        <div><div class="bf-name">WIBRIX</div><div class="bf-sub">A WIBRIX ENTERPRISES brand</div></div></div>
+    </footer>
   </section>
   <!-- ADMIN (admin account only; button/page never shown to users) -->
   <section class="tab" id="tab-admin">
