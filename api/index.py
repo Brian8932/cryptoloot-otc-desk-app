@@ -60,7 +60,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 9. Payment time: 1 minute to 6 hours after your deposit is verified, during desk hours.
 10. Referrals, red packets & wallet: bonus $0.005 per completed OTC/market sell by your invite, $0.001 per exchange USDT / Airtm sell. Red packet codes are shared in the group or by admin; one claim per user per code. Referral, red packet and task rewards land in your wallet balance. Withdrawals: minimum $2, fee 5% of the amount (you receive 95%), $ USDT BSC (BEP20) address or M-Pesa.
 11. 🤝 Escrow: trade anything (item, account, USDT, gift cards) with another user; Admin holds the money. Fee 5% is deducted from the agreed price: the buyer funds the full agreed price, Admin keeps 5% and the seller receives 95% on release (e.g. price $10 → buyer funds $10, fee $0.50, seller receives $9.50). Both sides see the price, fee and seller-receives amount before agreeing/funding, so agree between yourselves who bears the fee. If the escrow is refunded to the buyer (dispute/cancel), the buyer gets the full funded price back — no fee is kept. Minimum $1. Only one escrow runs at a time. Create it in the Mini App and share the join code (e.g. CLTD01) with the other person — never share your code publicly. Both sides must agree; Admin then has 10 minutes to accept or it auto-rejects. After acceptance the buyer has 10 minutes to send the hold money (only to a payment method/address shown for that escrow — $ USDT BSC (BEP20), M-Pesa, or another listed method) and submit proof, or the escrow is rejected. Release is on the same rail the money was received on (anti money-laundering). Do not deliver the item/account until the hold is confirmed funded. Both sides mark complete for release; in a dispute Admin decides from evidence and the Admin decision is final.
-12. 🎯 Tasks: tasks live on the Referrals page. Tap a task, complete it (e.g. follow/join the linked channel, group or account), then wait — verification takes about 5 minutes ("Updating… verifying") before the reward credits to your wallet balance. One claim per user per task; tasks are first come, first served and close when all spots are taken. Do not unfollow/leave immediately after claiming, use bots/multi-accounts, or fake completion — abuse means reward removal, trust-score loss and possible ban.
+12. 🎯 Tasks: tasks live on the Referrals page. Auto tasks: tap, complete it (e.g. follow/join the linked channel, group or account), then wait — verification takes about 5 minutes ("Updating… verifying") before the reward credits to your wallet balance. Manual-review tasks: submit the proof Admin asks for (screenshots, a link and/or the account username you registered with); your claim shows "under review" in History and the reward credits only after Admin approves it — rejected claims may be resubmitted while spots remain. One claim per user per task; tasks are first come, first served and close when all spots are taken. Do not unfollow/leave immediately after claiming, use bots/multi-accounts, or fake completion/proof — abuse means reward removal, trust-score loss and possible ban.
 13. 📣 Advertise (advertiser tasks): advertising opens once the desk reaches 250 users. Price is $0.04 per user ($10 at 250 users, $20 at 500), paid to a payment method shown in the app ($ USDT BSC (BEP20) or another listed method). You submit your social/group link, a short description, payment screenshot and tx hash; every advert is reviewed before approval and may be rejected (scams, impersonation, illegal or misleading adverts are rejected; payment for a rejected advert is refunded to your sending wallet minus network fee). Approved adverts become a task on the Referrals page: each user who completes it earns $0.02 and the desk keeps $0.02 per user as commission (e.g. $10 buys 250 completions: $5 to users, $5 commission). Spots are first come, first served; a bot message tells users a new task is available. You are responsible for what you advertise.
 14. 🛡 Trust score & levels: every user starts at 500/1000 trust. Completed sells, escrows, tasks and referrals raise your trust and XP/level; cancelled/rejected orders, lost disputes and abuse lower trust. Banned users drop to 0. Admin may adjust trust for abuse or mistakes. Trust/levels are reputation only — they are not money and cannot be withdrawn or transferred.
 15. 📱 One rewards account per device: rewards — tasks, red packets and referral withdrawals — are one account per device. If a device has already claimed rewards under one account, a second account on the same device will be refused those rewards (trading is still allowed). Using multiple accounts on one device to farm rewards is abuse and may lead to reward removal, restriction or ban. Admin may whitelist genuine shared-device cases (e.g. family members sharing one phone) — contact Support if you think you were refused by mistake.
@@ -271,6 +271,21 @@ def ensure_schema():
         "note TEXT DEFAULT '', for_escrow INTEGER DEFAULT 0,"
         "for_buy INTEGER DEFAULT 0, for_advertise INTEGER DEFAULT 0,"
         "active INTEGER DEFAULT 1, created_at INTEGER, updated_at INTEGER)",
+        "ALTER TABLE tasks ADD COLUMN task_type TEXT DEFAULT 'auto'",
+        "ALTER TABLE tasks ADD COLUMN req_screenshots INTEGER DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN req_link INTEGER DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN req_username INTEGER DEFAULT 0",
+        "ALTER TABLE task_claims ADD COLUMN proof_link TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN proof_username TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN screenshot1_b64 TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN screenshot1_mime TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN screenshot2_b64 TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN screenshot2_mime TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN screenshot3_b64 TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN screenshot3_mime TEXT DEFAULT ''",
+        "ALTER TABLE task_claims ADD COLUMN submitted_at INTEGER",
+        "ALTER TABLE task_claims ADD COLUMN decided_at INTEGER",
+        "ALTER TABLE task_claims ADD COLUMN reject_reason TEXT DEFAULT ''",
         "CREATE TABLE IF NOT EXISTS support_messages("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT,"
         "first_name TEXT, message TEXT, source TEXT DEFAULT 'app',"
@@ -938,9 +953,14 @@ def deposit_copy(deposit_info):
 def task_public(t, uid):
     claim = q1("SELECT * FROM task_claims WHERE task_id=? AND user_id=?", (t["id"], uid))
     d = dict(t)
+    d["task_type"] = d.get("task_type") or "auto"
+    d["req_screenshots"] = int(d.get("req_screenshots") or 0)
+    d["req_link"] = bool(d.get("req_link"))
+    d["req_username"] = bool(d.get("req_username"))
     d["spots_left"] = (None if not t["max_completions"]
                        else max(0, t["max_completions"] - t["completed_count"]))
     d["my_status"] = claim["status"] if claim else None
+    d["reject_reason"] = (claim.get("reject_reason") or "") if claim else ""
     d["verify_at"] = claim["verify_at"] if claim else None
     d["seconds_left"] = (max(0, claim["verify_at"] - int(time.time()))
                          if claim and claim["status"] == "verifying" else 0)
@@ -962,6 +982,9 @@ def start_task(uid, task_id):
     t = q1("SELECT * FROM tasks WHERE id=? AND active=1", (task_id,))
     if not t:
         raise ValueError("Task not available.")
+    if (t.get("task_type") or "auto") == "manual":
+        raise ValueError("This is a manual-review task — submit your proof "
+                         "in the app (Referrals → Tasks).")
     existing = q1("SELECT * FROM task_claims WHERE task_id=? AND user_id=?",
                   (task_id, uid))
     if existing:
@@ -1016,23 +1039,202 @@ def settle_due_task_claims(now=None):
 
 
 def create_task(title, link, reward_usd, max_completions, description="",
-                source="admin", ad_id=None, created_by=None):
+                source="admin", ad_id=None, created_by=None,
+                task_type="auto", req_screenshots=0, req_link=False,
+                req_username=False):
     ensure_schema()
     title = str(title or "").strip()[:120]
     link = str(link or "").strip()[:300]
     if not title:
         raise ValueError("Task needs a title.")
-    if not link.startswith(("https://", "http://", "t.me/", "@")):
-        raise ValueError("Task link must be a full https:// link.")
+    task_type = str(task_type or "auto").strip().lower()
+    if task_type not in ("auto", "manual"):
+        raise ValueError("Task type must be auto or manual.")
+    if source == "advertiser":
+        task_type = "auto"  # advertiser tasks always auto-verify (5 min)
+    try:
+        req_screenshots = int(req_screenshots or 0)
+    except (TypeError, ValueError):
+        raise ValueError("Screenshots required must be 0, 1, 2 or 3.")
+    if task_type == "auto":
+        req_screenshots, req_link, req_username = 0, False, False
+        if not link.startswith(("https://", "http://", "t.me/", "@")):
+            raise ValueError("Task link must be a full https:// link.")
+    else:
+        if not (0 <= req_screenshots <= 3):
+            raise ValueError("Screenshots required must be 0, 1, 2 or 3.")
+        req_link, req_username = bool(req_link), bool(req_username)
+        if not req_screenshots and not req_link and not req_username:
+            raise ValueError("Manual task: choose at least one proof — "
+                             "screenshots, a link, or account username.")
+        if link and not link.startswith(("https://", "http://", "t.me/", "@")):
+            raise ValueError("Task link must be a full https:// link.")
     reward = round(float(reward_usd or 0), 4)
     if reward <= 0:
         raise ValueError("Task reward must be above $0.")
     _, _, last = db.execute(
         "INSERT INTO tasks(title,description,link,reward_usd,max_completions,"
-        "active,source,ad_id,created_by,created_at) VALUES(?,?,?,?,?,1,?,?,?,?)",
+        "active,source,ad_id,created_by,created_at,task_type,req_screenshots,"
+        "req_link,req_username) VALUES(?,?,?,?,?,1,?,?,?,?,?,?,?,?)",
         (title, str(description or "")[:500], link, reward,
-         int(max_completions or 0), source, ad_id, created_by, int(time.time())))
+         int(max_completions or 0), source, ad_id, created_by, int(time.time()),
+         task_type, req_screenshots, 1 if req_link else 0,
+         1 if req_username else 0))
     return q1("SELECT * FROM tasks WHERE id=?", (last,))
+
+
+def submit_manual_task(uid, task_id, screenshots=None, proof_link="",
+                       proof_username=""):
+    """Manual-review claim: proof in, spot reserved, NO credit until Admin
+    approves. Rejected/blocked claims may resubmit while spots remain."""
+    ensure_schema()
+    t = q1("SELECT * FROM tasks WHERE id=? AND active=1", (task_id,))
+    if not t or (t.get("task_type") or "auto") != "manual":
+        raise ValueError("Manual task not available.")
+    existing = q1("SELECT * FROM task_claims WHERE task_id=? AND user_id=?",
+                  (task_id, uid))
+    if existing and existing["status"] == "credited":
+        raise ValueError("You already completed this task — one claim per user.")
+    if existing and existing["status"] == "under_review":
+        raise ValueError("Your proof is already under review for this task.")
+    if existing and existing["status"] == "verifying":
+        raise ValueError("You already started this task — one claim per user.")
+    check_device_reward(uid)  # one rewards account per device
+    shots = [x for x in (screenshots or []) if str(x or "").strip()]
+    need = int(t.get("req_screenshots") or 0)
+    if len(shots) < need:
+        raise ValueError(f"Upload {need} screenshot{'s' if need != 1 else ''} "
+                         "as proof for this task.")
+    if len(shots) > 3:
+        raise ValueError("Max 3 screenshots.")
+    clean = [validate_image_b64(x, f"Screenshot {i + 1}")
+             for i, x in enumerate(shots)]
+    while len(clean) < 3:
+        clean.append(("", ""))
+    proof_link = str(proof_link or "").strip()[:500]
+    proof_username = str(proof_username or "").strip()[:120]
+    if t.get("req_link"):
+        if not proof_link.startswith(("https://", "http://")):
+            raise ValueError("Paste the link Admin asked for (full https:// link).")
+    if t.get("req_username") and not proof_username:
+        raise ValueError("Enter the account username you registered with.")
+    # reserve the spot atomically (FCFS), then write the claim
+    _, rowcount, _ = db.execute(
+        "UPDATE tasks SET completed_count=completed_count+1 WHERE id=? "
+        "AND active=1 AND (max_completions=0 OR completed_count<max_completions)",
+        (task_id,))
+    if not rowcount:
+        raise ValueError("This task is fully claimed (first come, first served).")
+    now = int(time.time())
+    vals = (proof_link, proof_username,
+            clean[0][0], clean[0][1], clean[1][0], clean[1][1],
+            clean[2][0], clean[2][1], now)
+    try:
+        if existing:  # resubmit after reject/blocked: reuse the claim row
+            _, rc, _ = db.execute(
+                "UPDATE task_claims SET status='under_review',proof_link=?,"
+                "proof_username=?,screenshot1_b64=?,screenshot1_mime=?,"
+                "screenshot2_b64=?,screenshot2_mime=?,screenshot3_b64=?,"
+                "screenshot3_mime=?,submitted_at=?,decided_at=NULL,"
+                "reject_reason='' WHERE id=? AND status IN ('rejected','blocked')",
+                (*vals, existing["id"]))
+            if not rc:
+                raise ValueError("Your proof is already under review for this task.")
+            claim_id = existing["id"]
+        else:
+            _, _, claim_id = db.execute(
+                "INSERT INTO task_claims(task_id,user_id,status,started_at,"
+                "proof_link,proof_username,screenshot1_b64,screenshot1_mime,"
+                "screenshot2_b64,screenshot2_mime,screenshot3_b64,"
+                "screenshot3_mime,submitted_at) "
+                "VALUES(?,?,'under_review',?,?,?,?,?,?,?,?,?,?)",
+                (task_id, uid, now, *vals))
+    except Exception:
+        db.execute("UPDATE tasks SET completed_count=MAX(completed_count-1,0) "
+                   "WHERE id=?", (task_id,))
+        raise
+    queue("task_submitted", {"claim_id": claim_id, "task_id": task_id,
+                             "user_id": uid})
+    return task_public(q1("SELECT * FROM tasks WHERE id=?", (task_id,)), uid)
+
+
+def pending_task_reviews():
+    ensure_schema()
+    rows = q(
+        "SELECT c.id claim_id,c.task_id,c.user_id,c.proof_link,"
+        "c.proof_username,c.submitted_at,t.title,t.reward_usd,"
+        "u.username,u.first_name,"
+        "(c.screenshot1_b64<>'') s1,(c.screenshot2_b64<>'') s2,"
+        "(c.screenshot3_b64<>'') s3 "
+        "FROM task_claims c JOIN tasks t ON t.id=c.task_id "
+        "LEFT JOIN users u ON u.id=c.user_id "
+        "WHERE c.status='under_review' ORDER BY c.submitted_at,c.id")
+    for r in rows:
+        r["screenshots"] = int(bool(r.pop("s1"))) + int(bool(r.pop("s2"))) \
+            + int(bool(r.pop("s3")))
+    return rows
+
+
+def decide_task_claim(claim_id, approve, reason=""):
+    """Admin approve (credit wallet) / reject (free spot, can resubmit).
+    Atomic: only an under_review claim can be decided, exactly once."""
+    ensure_schema()
+    c = q1("SELECT c.*,t.title,t.reward_usd FROM task_claims c "
+           "JOIN tasks t ON t.id=c.task_id WHERE c.id=?", (int(claim_id or 0),))
+    if not c or c["status"] != "under_review":
+        raise ValueError("That task claim is not under review.")
+    now = int(time.time())
+    if approve:
+        check_device_reward(c["user_id"])  # guard again at credit time
+        _, rc, _ = db.execute(
+            "UPDATE task_claims SET status='credited',credited_at=?,"
+            "decided_at=? WHERE id=? AND status='under_review'",
+            (now, now, c["id"]))
+        if not rc:
+            raise ValueError("That task claim was already decided.")
+        register_device_reward(c["user_id"], "task")
+        db.execute("INSERT INTO referral_credits(referrer_id,order_id,"
+                   "amount_usd,created_at) VALUES(?,?,?,?)",
+                   (c["user_id"], f"TASK-{c['task_id']}", c["reward_usd"], now))
+    else:
+        reason = str(reason or "").strip()[:300]
+        _, rc, _ = db.execute(
+            "UPDATE task_claims SET status='rejected',decided_at=?,"
+            "reject_reason=? WHERE id=? AND status='under_review'",
+            (now, reason, c["id"]))
+        if not rc:
+            raise ValueError("That task claim was already decided.")
+        db.execute("UPDATE tasks SET completed_count=MAX(completed_count-1,0) "
+                   "WHERE id=?", (c["task_id"],))
+    queue("task_decided", {"claim_id": c["id"], "task_id": c["task_id"],
+                           "user_id": c["user_id"], "approve": bool(approve),
+                           "reason": str(reason or "")[:300]})
+    return {"claim_id": c["id"], "status": "credited" if approve else "rejected",
+            "user_id": c["user_id"], "reward_usd": c["reward_usd"]}
+
+
+def task_history(uid):
+    """History rows for manual claims not yet credited (credited ones show
+    as the wallet credit row, so they are not duplicated here)."""
+    ensure_schema()
+    rows = q("SELECT c.status,c.submitted_at,c.decided_at,c.reject_reason,"
+             "t.title,t.reward_usd FROM task_claims c "
+             "JOIN tasks t ON t.id=c.task_id WHERE c.user_id=? "
+             "AND c.status IN ('under_review','rejected') "
+             "ORDER BY COALESCE(c.decided_at,c.submitted_at) DESC LIMIT 30",
+             (uid,))
+    out = []
+    for r in rows:
+        label = "🎯 Task · " + (r["title"] or "task")
+        if r["status"] == "under_review":
+            status = "under review"
+        else:
+            status = "rejected" + (f" · {r['reject_reason']}"
+                                   if r.get("reject_reason") else "")
+        out.append({"label": label, "amount_usd": r["reward_usd"],
+                    "status_label": status,
+                    "created_at": r.get("decided_at") or r.get("submitted_at") or 0})
+    return out
 
 
 def _hash(s):
@@ -2196,9 +2398,12 @@ class handler(BaseHTTPRequestHandler):
             settle_due_task_claims()
             return self._json({
                 "balance_usd": wallet_balance(uid), "min_withdraw_usd": 2, "fee_pct": 5,
-                "history": [credit_public(c) for c in q(
-                    "SELECT * FROM referral_credits WHERE referrer_id=? "
-                    "ORDER BY created_at DESC LIMIT 30", (uid,))],
+                "history": sorted(
+                    [credit_public(c) for c in q(
+                        "SELECT * FROM referral_credits WHERE referrer_id=? "
+                        "ORDER BY created_at DESC LIMIT 30", (uid,))]
+                    + task_history(uid),
+                    key=lambda r: r.get("created_at") or 0, reverse=True),
                 "withdrawals": q("SELECT * FROM withdrawals WHERE user_id=? "
                                  "ORDER BY created_at DESC LIMIT 20", (uid,))})
         if path == "/api/escrow":
@@ -2315,6 +2520,7 @@ class handler(BaseHTTPRequestHandler):
                     (stats or {}).get("users")), {}),
                 "pending_ads": pending_ads,
                 "tasks": tasks,
+                "task_reviews": safe("task_reviews", pending_task_reviews, []),
                 "queued_actions": queued_rows[0]["c"] if queued_rows else 0,
                 "stats": stats,
                 # heavy sections: loaded on demand by the dashboard
@@ -2539,6 +2745,12 @@ class handler(BaseHTTPRequestHandler):
                                       "method": method, "detail": detail})
             return self._json({"withdrawal_id": wid, "fee_usd": fee,
                                "receive_usd": round(amount - fee, 2)})
+        if path == "/api/tasks/submit":
+            return self._json({"ok": True, "task": submit_manual_task(
+                uid, int(data.get("task_id") or 0),
+                screenshots=data.get("screenshots") or [],
+                proof_link=data.get("proof_link", ""),
+                proof_username=data.get("proof_username", ""))})
         if path == "/api/tasks/start":
             return self._json({"ok": True,
                                "task": start_task(uid, int(data.get("task_id") or 0)),
@@ -2873,8 +3085,30 @@ class handler(BaseHTTPRequestHandler):
             t = create_task(data.get("title"), data.get("link"),
                             data.get("reward_usd"), data.get("max_completions"),
                             description=data.get("description", ""),
-                            created_by=uid)
+                            created_by=uid,
+                            task_type=data.get("task_type", "auto"),
+                            req_screenshots=data.get("req_screenshots", 0),
+                            req_link=bool(data.get("req_link")),
+                            req_username=bool(data.get("req_username")))
             return self._json({"ok": True, "task": t})
+        if path == "/api/admin/tasks/decide":
+            return self._json({"ok": True, **decide_task_claim(
+                data.get("claim_id"), bool(data.get("approve")),
+                reason=data.get("reason", ""))})
+        if path == "/api/admin/tasks/proof":
+            ensure_schema()
+            c = q1("SELECT screenshot1_b64,screenshot1_mime,screenshot2_b64,"
+                   "screenshot2_mime,screenshot3_b64,screenshot3_mime,"
+                   "proof_link,proof_username FROM task_claims WHERE id=?",
+                   (int(data.get("claim_id") or 0),))
+            if not c:
+                raise ValueError("Task claim not found.")
+            shots = [{"image_b64": c[f"screenshot{i}_b64"] or "",
+                      "image_mime": c[f"screenshot{i}_mime"] or "image/jpeg"}
+                     for i in (1, 2, 3) if c[f"screenshot{i}_b64"]]
+            return self._json({"ok": True, "screenshots": shots,
+                               "proof_link": c["proof_link"] or "",
+                               "proof_username": c["proof_username"] or ""})
         if path == "/api/admin/tasks/toggle":
             ensure_schema()
             db.execute("UPDATE tasks SET active=? WHERE id=?",
