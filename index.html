@@ -256,7 +256,7 @@ pre{overflow-wrap:anywhere}
     <div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
       <h3 style="margin:0">🎯 Tasks — earn extra</h3>
       <button class="refresh-icon" onclick="loadTasks()" aria-label="Refresh tasks" title="Refresh tasks">↻</button></div>
-      <p class="muted" style="margin-bottom:8px">Complete a task, wait ~5 minutes for verification, reward credits to your wallet. One claim per task, first come first served.</p>
+      <p class="muted" style="margin-bottom:8px">Auto tasks verify in ~5 minutes. Manual-review tasks: submit the proof Admin asks for — reward credits after approval. One claim per task, first come first served.</p>
       <div class="scroll-box" id="taskBody">Loading…</div></div>
   </section>
 
@@ -879,23 +879,68 @@ async function loadReferrals(){
     <button class="btn" style="margin-top:10px" onclick="copyText('${esc(d.link)}','Invite link copied')">Copy invite link</button>`;
   loadTasks();
 }
+function taskReqText(t){
+  const bits=[];
+  if (t.req_screenshots) bits.push(t.req_screenshots+' screenshot'+(t.req_screenshots>1?'s':''));
+  if (t.req_link) bits.push('a link');
+  if (t.req_username) bits.push('your account username');
+  return bits.length ? 'Proof needed: '+bits.join(' + ') : '';
+}
 async function loadTasks(){
   const d = await api('/api/tasks').catch(e=>({error:e.message}));
   if (d.error) return $('taskBody').textContent = d.error;
   const visible = d.tasks.filter(t => t.my_status !== 'credited');
+  window._tasks = {}; visible.forEach(t=>window._tasks[t.id]=t);
   if (!visible.length){ $('taskBody').innerHTML = '<span class="muted">No tasks right now — check back soon for new ones.</span>'; return; }
   $('taskBody').innerHTML = visible.map(t => {
+    const manual = t.task_type==='manual';
     let btn;
     if (t.my_status==='verifying') btn = `<button class="btn2" disabled>⏳ Updating… verifying (${Math.ceil(t.seconds_left/60)} min)</button>`;
+    else if (t.my_status==='under_review') btn = `<button class="btn2" disabled>🎯 Under review — Admin is checking your proof</button>`;
     else if (t.spots_left===0) btn = `<button class="btn2" disabled>🔴 Fully claimed</button>`;
+    else if (manual) btn = `<button class="btn" onclick="toggleTaskForm(${t.id})">${t.my_status==='rejected'?'🔁 Resubmit proof':'📤 Submit proof'} +$${Number(t.reward_usd).toFixed(2)}</button>
+      <div id="taskform-${t.id}" class="hidden"></div>`;
     else btn = `<button class="btn" onclick="startTask(${t.id},'${esc(t.link)}')">▶️ Start +$${Number(t.reward_usd).toFixed(2)}</button>`;
     return `<div style="padding:10px 0;border-bottom:1px solid var(--line)">
       <b>${esc(t.title)}</b> <span class="pill open">+$${Number(t.reward_usd).toFixed(2)}</span>
+      ${manual?'<span class="pill">👀 manual review</span>':''}
       ${t.spots_left!==null && t.spots_left!==undefined ? `<span class="small">${t.spots_left} spots left</span>` : ''}
-      <div class="muted" style="margin:4px 0">${esc(t.description||'')}</div>${btn}</div>`;
+      <div class="muted" style="margin:4px 0">${esc(t.description||'')}</div>
+      ${manual?`<div class="small" style="margin:4px 0">${esc(taskReqText(t))}</div>`:''}
+      ${t.my_status==='rejected'?`<div class="small" style="margin:4px 0">❌ Proof rejected${t.reject_reason?' — '+esc(t.reject_reason):''}. You can resubmit while spots remain.</div>`:''}
+      ${btn}</div>`;
   }).join('');
   if (visible.some(t=>t.my_status==='verifying'))
     setTimeout(()=>{ if ($('tab-referrals').classList.contains('active')) loadTasks(); }, 30000);
+}
+function toggleTaskForm(id){
+  const box=$('taskform-'+id), t=(window._tasks||{})[id]; if(!box||!t) return;
+  if (!box.classList.contains('hidden')){ box.classList.add('hidden'); return; }
+  window._taskShots = window._taskShots || {}; window._taskShots[id]=[];
+  let h='';
+  if (t.link) h += `<button class="btn2" style="margin:8px 0" onclick="openLink('${esc(t.link)}')">🔗 Open task link</button>`;
+  for (let i=0;i<(t.req_screenshots||0);i++)
+    h += `<label>Screenshot ${i+1} of ${t.req_screenshots} (JPG/PNG, auto-compressed)</label>
+      <input type="file" accept="image/*" onchange="compressImage(this,'taskShotStatus-${id}-${i}',b=>{window._taskShots[${id}][${i}]=b})">
+      <p class="small" id="taskShotStatus-${id}-${i}"></p>`;
+  if (t.req_link) h += `<label>Link</label><input id="taskProofLink-${id}" placeholder="https://…">`;
+  if (t.req_username) h += `<label>Account username you registered with</label><input id="taskProofUser-${id}" placeholder="e.g. @username or username">`;
+  h += `<button class="btn" style="margin-top:10px" onclick="submitTaskProof(${id})">📤 Submit for review</button>
+    <p class="small">No credit yet — History shows “under review” until Admin approves.</p>`;
+  box.innerHTML=h; box.classList.remove('hidden');
+}
+async function submitTaskProof(id){
+  const t=(window._tasks||{})[id]||{};
+  const shots=((window._taskShots||{})[id]||[]).filter(Boolean);
+  if (shots.length < (t.req_screenshots||0))
+    return toast('❌ Upload '+t.req_screenshots+' screenshot(s) first — wait for “Screenshot ready”.');
+  try{
+    await api('/api/tasks/submit', {task_id:id, screenshots:shots,
+      proof_link: t.req_link ? $('taskProofLink-'+id).value.trim() : '',
+      proof_username: t.req_username ? $('taskProofUser-'+id).value.trim() : ''});
+    toast('🎯 Proof submitted — under review. Reward credits after Admin approves.');
+    loadTasks(); loadHistory();
+  }catch(e){ toast('❌ '+e.message); }
 }
 async function startTask(id, link){
   try{
@@ -945,7 +990,7 @@ async function withdraw(){
   }catch(e){ toast('❌ '+e.message); }
 }
 /* ---------- Admin ---------- */
-const ADMIN_DRAFT_IDS=['bcMsg','newSym','newName','newType','newPrice','newCurrency','newMin','newMarketId','newDeposit','taskTitle','taskLink','taskReward','taskMax','taskDesc','trustUserId','trustDelta','admUserId','rpPool','rpMax','rpMode','rpNewCode','rpExpiry'];
+const ADMIN_DRAFT_IDS=['bcMsg','newSym','newName','newType','newPrice','newCurrency','newMin','newMarketId','newDeposit','taskTitle','taskLink','taskReward','taskMax','taskDesc','taskType','taskShots','trustUserId','trustDelta','admUserId','rpPool','rpMax','rpMode','rpNewCode','rpExpiry'];
 function savedDepositOptions(d){
   const seen=new Set(), out=[];
   const add=(label,value)=>{ value=String(value||'').trim();
@@ -1195,12 +1240,37 @@ async function loadAdmin(){
       <button class="btn-red" onclick="adminAd(${a.id},false)">❌ Reject</button></div>`).join('')
       || '<p class="muted">No ads awaiting review.</p>'}</div>
     <h3 style="margin-top:14px">🎯 Tasks</h3>
-    <div class="scroll-box">${(d.tasks||[]).map(t=>`<div class="rate"><span>#${t.id} ${t.active?'🟢':'🔴'} <b>${esc(t.title)}</b>
-      $${Number(t.reward_usd).toFixed(2)} · ${t.completed_count}/${t.max_completions||'∞'} · ${esc(t.source)}</span>
+    <p class="small" style="margin:6px 0"><b>👀 Pending proof reviews (${(d.task_reviews||[]).length})</b></p>
+    <div class="scroll-box">${(d.task_reviews||[]).map(r=>`<div style="padding:10px 0;border-bottom:1px solid var(--line)">
+      <b>${esc(r.title)}</b> · $${Number(r.reward_usd).toFixed(2)}<br>
+      <span class="small">User ${r.user_id} (@${esc(r.username||'—')}) · claim #${r.claim_id}
+      ${r.screenshots?' · 📸 '+r.screenshots+' screenshot(s)':''}
+      ${r.proof_link?'<br>🔗 '+esc(r.proof_link):''}
+      ${r.proof_username?'<br>👤 Account username: <b>'+esc(r.proof_username)+'</b>':''}</span>
+      <div id="taskproof-${r.claim_id}"></div>
+      ${r.screenshots?`<button class="btn2" style="margin:8px 0" onclick="adminTaskProof(${r.claim_id})">📸 View screenshots</button>`:''}
+      <div class="row">
+      <button class="btn-green" onclick="adminTaskDecide(${r.claim_id},true)">✅ Approve & credit</button>
+      <button class="btn-red" onclick="adminTaskDecide(${r.claim_id},false)">❌ Reject</button></div></div>`).join('')
+      || '<p class="muted">No task proof awaiting review.</p>'}</div>
+    <div class="scroll-box" style="margin-top:8px">${(d.tasks||[]).map(t=>`<div class="rate"><span>#${t.id} ${t.active?'🟢':'🔴'} <b>${esc(t.title)}</b>
+      $${Number(t.reward_usd).toFixed(2)} · ${t.completed_count}/${t.max_completions||'∞'} · ${esc(t.source)} · ${t.task_type==='manual'?'👀 manual':'⏱ auto'}</span>
       <button class="btn2" style="flex:0 0 90px;padding:7px" onclick="adminTaskToggle(${t.id},${t.active?0:1})">${t.active?'Disable':'Enable'}</button></div>`).join('')
       || '<p class="muted">No tasks yet.</p>'}</div>
     <label style="margin-top:10px">New task title</label><input id="taskTitle" placeholder="Follow Our TG Channel">
-    <label>Link</label><input id="taskLink" placeholder="https://t.me/…">
+    <label>Task type</label>
+    <select id="taskType" onchange="taskTypeChanged()">
+      <option value="auto">⏱ Auto — 5-min verification (follow/join)</option>
+      <option value="manual">👀 Manual review — users submit proof, you approve</option>
+    </select>
+    <div id="taskManualOpts" class="hidden">
+      <label>Screenshots required</label>
+      <select id="taskShots"><option value="0">0 — none</option><option value="1">1 screenshot</option>
+      <option value="2">2 screenshots</option><option value="3">3 screenshots</option></select>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="taskReqLink" style="width:auto"> Require a link from the user</label>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="taskReqUser" style="width:auto"> Require account username they registered with</label>
+    </div>
+    <label>Link <span class="small">(manual: optional registration/task link)</span></label><input id="taskLink" placeholder="https://t.me/…">
     <div class="row"><input id="taskReward" type="number" placeholder="Reward $" value="0.01">
       <input id="taskMax" type="number" placeholder="Max (0=∞)" value="0"></div>
     <input id="taskDesc" placeholder="Short description (optional)">
@@ -1216,7 +1286,7 @@ async function loadAdmin(){
   Object.keys(drafts).forEach(id=>{ if ($(id) && drafts[id] !== '' &&
     !(window._draftClear||[]).includes(id)) $(id).value=drafts[id]; });
   window._draftClear = [];
-  collapseAdmin();
+  collapseAdmin(); taskTypeChanged();
   // support is open by default; any other section left open reloads too
   const openKeys = Object.keys(window._admOpen||{})
     .filter(k=>window._admOpen[k]);
@@ -1640,11 +1710,33 @@ async function adminAdToggle(override){ try{
   const r=await api('/api/admin/advertise/toggle',{override});
   toast('📣 Advertise: '+(r.advertise.open?'OPEN':'CLOSED')+' ('+r.advertise.users+' users)'); loadAdmin();
  }catch(e){ toast('❌ '+e.message); } }
-async function adminTaskCreate(){ try{ const r=await api('/api/admin/tasks',
+function taskTypeChanged(){ const m=$('taskType') && $('taskType').value==='manual';
+  if ($('taskManualOpts')) $('taskManualOpts').classList.toggle('hidden', !m); }
+async function adminTaskCreate(){ try{ const manual=$('taskType').value==='manual';
+  const r=await api('/api/admin/tasks',
   {title:$('taskTitle').value, link:$('taskLink').value,
    reward_usd:parseFloat($('taskReward').value), max_completions:parseInt($('taskMax').value||0),
-   description:$('taskDesc').value});
-  toast('🎯 Task #'+r.task.id+' live'); $('taskTitle').value=''; $('taskLink').value=''; $('taskDesc').value=''; loadAdmin(); }catch(e){ toast('❌ '+e.message); } }
+   description:$('taskDesc').value, task_type:$('taskType').value,
+   req_screenshots: manual?parseInt($('taskShots').value||0):0,
+   req_link: manual && $('taskReqLink').checked,
+   req_username: manual && $('taskReqUser').checked});
+  toast('🎯 Task #'+r.task.id+' live ('+(manual?'manual review':'auto')+')');
+  $('taskTitle').value=''; $('taskLink').value=''; $('taskDesc').value=''; loadAdmin(); }catch(e){ toast('❌ '+e.message); } }
+async function adminTaskProof(claimId){ try{
+  const r=await api('/api/admin/tasks/proof',{claim_id:claimId});
+  const el=$('taskproof-'+claimId);
+  if (el) el.innerHTML = (r.screenshots||[]).map(sh=>
+    `<img class="proofimg" src="data:${esc(sh.image_mime)};base64,${sh.image_b64}">`).join('')
+    || '<p class="small">No screenshots attached.</p>';
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminTaskDecide(claimId,approve){ try{
+  let reason='';
+  if (!approve){ reason=prompt('Reject reason (optional, shown to user):','')||'';
+    if (!confirm('Reject this proof? The spot is freed and the user can resubmit.')) return; }
+  else if (!confirm('Approve and credit the reward to the user wallet?')) return;
+  const r=await api('/api/admin/tasks/decide',{claim_id:claimId,approve,reason});
+  toast(approve?'✅ Approved — $'+Number(r.reward_usd).toFixed(2)+' credited':'❌ Rejected — spot freed');
+  loadAdmin(); }catch(e){ toast('❌ '+e.message); } }
 async function adminTaskToggle(id,active){ try{
   await api('/api/admin/tasks/toggle',{task_id:id,active:!!active});
   toast('🎯 Task '+id+' '+(active?'enabled':'disabled')); loadAdmin();
