@@ -1493,9 +1493,32 @@ def pro_settings(tokens=None):
 def pro_public():
     s = pro_settings()
     inc = [t for t in s["tokens"] if t["included"]]
+    # Buy-side Pro needs enough stock for at least one minimum trade:
+    # stock below the token's Pro minimum hides it from the Buy Pro
+    # list (Sell Pro is unaffected -- Admin is buying, not selling).
+    try:
+        liq = buy_liquidity_map()
+    except Exception:
+        liq = {}
+    buy_inc = [t for t in inc
+               if liq.get(t["symbol"], 0) > 0
+               and liq.get(t["symbol"], 0) >= t["min_amount"]]
     return {"enabled": bool(s["enabled"] and inc),
             "symbols": [t["symbol"] for t in inc],
+            "buy_symbols": [t["symbol"] for t in buy_inc],
             "mins": {t["symbol"]: t["min_amount"] for t in inc}}
+
+
+def pro_buy_stock_error(tok, stock):
+    """Clear out-of-stock message when Buy Pro cannot fill even one
+    minimum trade (stock < pro_min_amount); None when it can."""
+    cfg = pro_token_config(tok)
+    if cfg["included"] and stock < cfg["min_amount"]:
+        return (f"⭐ {tok['symbol']} is Low liquidity — out of stock for Pro Mode right "
+                f"now — Pro starts from {cfg['min_amount']:g} "
+                f"{tok['symbol']} and stock is below that. Try Normal "
+                "mode or check back later.")
+    return None
 
 
 def pro_quote(tok, amount, direction):
@@ -3010,9 +3033,18 @@ class handler(BaseHTTPRequestHandler):
                 raise ValueError("Asset not available to buy.")
             if amount <= 0:
                 raise ValueError("Enter an amount above 0.")
+            stock = buy_liquidity_map().get(t["symbol"], 0)
+            if data.get("pro"):
+                _perr = pro_buy_stock_error(t, stock)
+                if _perr:
+                    raise ValueError(_perr)
+            elif t["min_amount"] and 0 < stock < t["min_amount"]:
+                raise ValueError(
+                    f"{t['symbol']} is Low liquidity right now — minimum "
+                    f"buy is {t['min_amount']:g} {t['symbol']} and stock "
+                    "is below that. Check back later.")
             if t["min_amount"] and amount < t["min_amount"]:
                 raise ValueError(f"Minimum is {t['min_amount']:g} {t['symbol']}.")
-            stock = buy_liquidity_map().get(t["symbol"], 0)
             if stock <= 0:
                 raise ValueError(f"{t['symbol']} is out of stock right now.")
             if amount > stock:
