@@ -149,6 +149,11 @@ pre{overflow-wrap:anywhere}
 .brand-footer img{width:100%;height:100%;object-fit:contain}
 .brand-footer .bf-name{font-weight:800;font-size:13px;line-height:1.25;color:var(--text)}
 .brand-footer .bf-sub{font-size:11px;line-height:1.3;color:var(--muted)}
+.pro-toggle{display:flex;gap:0;border:1px solid var(--orange);border-radius:99px;overflow:hidden;flex:0 0 auto}
+.pro-toggle button{width:auto;padding:8px 14px;border-radius:0;background:transparent;color:var(--muted);font-size:13px;font-weight:700}
+.pro-toggle button.on{background:var(--orange);color:#111}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.page-head h2{margin:0}
 </style>
 </head>
 <body>
@@ -206,7 +211,12 @@ pre{overflow-wrap:anywhere}
 
   <!-- SELL -->
   <section class="tab" id="tab-sell">
-    <h2>💰 Sell to Desk</h2>
+    <div class="page-head"><h2>💰 Sell to Desk</h2>
+      <div class="pro-toggle" id="sellProToggle">
+        <button id="sellModeNormal" class="on" onclick="setProMode('sell',false)">Normal</button>
+        <button id="sellModePro" onclick="setProMode('sell',true)">⭐ Pro</button>
+      </div></div>
+    <p class="small" id="sellProNote" style="margin:6px 0"></p>
     <div class="card" id="sellForm">
       <div class="sell-asset-head"><span id="sellIcon"></span><label>Asset</label>
       <span class="muted" id="sellIconName"></span></div>
@@ -235,7 +245,12 @@ pre{overflow-wrap:anywhere}
 
   <!-- BUY -->
   <section class="tab" id="tab-buy">
-    <h2>🛒 Buy from Desk</h2>
+    <div class="page-head"><h2>🛒 Buy from Desk</h2>
+      <div class="pro-toggle" id="buyProToggle">
+        <button id="buyModeNormal" class="on" onclick="setProMode('buy',false)">Normal</button>
+        <button id="buyModePro" onclick="setProMode('buy',true)">⭐ Pro</button>
+      </div></div>
+    <p class="small" id="buyProNote" style="margin:6px 0"></p>
     <p class="muted" style="margin-bottom:10px">Pick an in-stock asset and enter an amount — your quote shows the sell price before you order. Stock is reserved when you create a buy order.</p>
     <div class="card" id="buyForm">
       <div class="sell-asset-head"><span id="buyIcon"></span><label>Asset</label>
@@ -576,8 +591,27 @@ async function start(){
     if (wantsAdmin()) go('admin');
   }
 }
+let sellPro=false, buyPro=false, proInfo={enabled:true,min_usd:50};
+function setProMode(side,on){
+  if (side==='sell'){ sellPro=on; $('sellModeNormal').classList.toggle('on',!on);
+    $('sellModePro').classList.toggle('on',on); $('quoteBox').innerHTML='';
+    $('payoutBox').classList.add('hidden'); }
+  else { buyPro=on; $('buyModeNormal').classList.toggle('on',!on);
+    $('buyModePro').classList.toggle('on',on); $('buyQuoteBox').innerHTML='';
+    $('buyPayBox').classList.add('hidden'); }
+  applyProUI();
+}
+function applyProUI(){
+  const en = proInfo && proInfo.enabled;
+  ['sellProToggle','buyProToggle'].forEach(id=>{ if ($(id)) $(id).style.display = en?'':'none'; });
+  if (!en){ if (sellPro) setProMode('sell',false); if (buyPro) setProMode('buy',false); }
+  const note = en ? `⭐ Pro Mode: better price on bulk trades from $${proInfo.min_usd}.` : '';
+  if ($('sellProNote')) $('sellProNote').textContent = sellPro ? note : '';
+  if ($('buyProNote')) $('buyProNote').textContent = buyPro ? note : '';
+}
 async function loadRates(){
   const d = await api('/api/rates'); rates = d.tokens;
+  if (d.pro) proInfo = d.pro; applyProUI();
   $('rates').innerHTML = rates.map(t => {
     const chg = (t.change_24h_pct === null || t.change_24h_pct === undefined) ? ''
       : ` <span class="${t.change_24h_pct >= 0 ? 'chg-up' : 'chg-down'}">${t.change_24h_pct >= 0 ? '▲' : '▼'} ${Math.abs(t.change_24h_pct).toFixed(2)}% 24h</span>`;
@@ -601,7 +635,7 @@ function updateBuyIcon(){
 async function loadBuy(){
   const d = await api('/api/buy').catch(e=>({error:e.message}));
   if (d.error) return toast('❌ '+d.error);
-  buyAssets = d.assets;
+  buyAssets = d.assets; if (d.pro) proInfo = d.pro; applyProUI();
   const inStock = buyAssets.filter(t=>t.in_stock);
   $('buySymbol').innerHTML = inStock.length
     ? inStock.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.name)} · stock ${t.liquidity}</option>`).join('')
@@ -610,8 +644,8 @@ async function loadBuy(){
 }
 async function getBuyQuote(){
   try{
-    const q = await api('/api/buy/quote', {symbol:$('buySymbol').value, amount:parseFloat($('buyAmount').value)});
-    $('buyQuoteBox').innerHTML = `<div class="mono">We sell at: <b>${esc(q.display)}</b><br>You buy <b>${q.amount} ${esc(q.symbol)}</b><br>
+    const q = await api('/api/buy/quote', {symbol:$('buySymbol').value, amount:parseFloat($('buyAmount').value), pro:buyPro});
+    $('buyQuoteBox').innerHTML = `<div class="mono">${q.pro?'⭐ <b>Pro price</b><br>':''}We sell at: <b>${esc(q.display)}</b><br>You buy <b>${q.amount} ${esc(q.symbol)}</b><br>
       You pay <b>KSh ${q.total_kes.toFixed(2)}</b> on M-Pesa, or <b>$${q.total_usd.toFixed(2)}</b> USDT (BSC)<br>
       <span class="small">Stock available: ${q.stock} ${esc(q.symbol)} · reserved when you create the order</span></div>`;
     $('buyPayBox').classList.remove('hidden');
@@ -620,7 +654,7 @@ async function getBuyQuote(){
 async function createBuyOrder(){
   if (!$('buyAgree').checked) return toast('Please agree to the Terms first.');
   try{
-    const o = await api('/api/buy/orders', {symbol:$('buySymbol').value,
+    const o = await api('/api/buy/orders', {symbol:$('buySymbol').value, pro:buyPro,
       amount:parseFloat($('buyAmount').value), pay_method:$('buyPayMethod').value,
       receive_detail:$('buyReceiveDetail').value});
     $('buyOrderBox').classList.remove('hidden');
@@ -661,8 +695,8 @@ async function cancelBuyOrder(oid){
 }
 async function getQuote(){
   try{
-    const q = await api('/api/quote', {symbol:$('sellSymbol').value, amount:parseFloat($('sellAmount').value)});
-    $('quoteBox').innerHTML = `<div class="mono">You sell <b>${q.amount} ${esc(q.symbol)}</b> @ ${esc(q.display)}<br>
+    const q = await api('/api/quote', {symbol:$('sellSymbol').value, amount:parseFloat($('sellAmount').value), pro:sellPro});
+    $('quoteBox').innerHTML = `<div class="mono">${q.pro?'⭐ <b>Pro price</b><br>':''}You sell <b>${q.amount} ${esc(q.symbol)}</b> @ ${esc(q.display)}<br>
       You receive <b>KSh ${q.total_kes.toFixed(2)}</b> on M-Pesa, or <b>$${q.total_usd.toFixed(2)}</b> via Binance/USDT</div>`;
     $('payoutBox').classList.remove('hidden');
   }catch(e){ toast('❌ '+e.message); }
@@ -670,7 +704,7 @@ async function getQuote(){
 async function createOrder(){
   if (!$('agree').checked) return toast('Please agree to the Terms first.');
   try{
-    const o = await api('/api/orders', {symbol:$('sellSymbol').value,
+    const o = await api('/api/orders', {symbol:$('sellSymbol').value, pro:sellPro,
       amount:parseFloat($('sellAmount').value), payout_method:$('payoutMethod').value,
       payout_detail:$('payoutDetail').value});
     $('orderBox').classList.remove('hidden');
@@ -717,7 +751,7 @@ let ordersExpanded = false, myOrders = [];
 function renderOrders(){
   const shown = ordersExpanded ? myOrders : myOrders.slice(0, 5);
   $('ordersList').innerHTML = myOrders.length ? shown.map(o =>
-    `<div class="rate"><span>${o.direction==='buy'?'🛒':'💰'} <b>${esc(o.id)}</b> · ${o.amount} ${esc(o.symbol)}</span>
+    `<div class="rate"><span>${o.direction==='buy'?'🛒':'💰'} ${o.pro?'⭐ PRO ':''}<b>${esc(o.id)}</b> · ${o.amount} ${esc(o.symbol)}</span>
      <span>KSh ${Number(o.total_kes).toFixed(2)} · ${esc(o.status)}</span></div>`).join('')
     : '<span class="muted">No orders yet. Tap Sell to Desk on Home.</span>';
   $('ordersList').classList.toggle('expanded', ordersExpanded);
@@ -1063,7 +1097,7 @@ async function loadAdmin(){
   window._admLoaded = {}; window._admLoading = {};
   window._adminTokens = d.tokens || [];
   window._adminData = d;
-  const orders = d.pending_orders.map(o => `<div class="rate" style="flex-direction:column;align-items:stretch"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b>
+  const orders = d.pending_orders.map(o => `<div class="rate" style="flex-direction:column;align-items:stretch"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} ${o.pro?'⭐ PRO ':''}<b>${esc(o.id)}</b>
     ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)} / KSh ${Number(o.total_kes||0).toFixed(2)}<br>
     <span class="small">user ${o.user_id} · ${o.direction==='buy' ? 'paid via '+esc(o.payout_method)+' · send asset to '+esc(o.payout_detail) : 'payout '+esc(o.payout_method)+' → '+esc(o.payout_detail)}<br>Proof: ${esc(o.proof||'—')}</span></span>
     <div id="proof-${esc(o.id)}"></div>
@@ -1091,7 +1125,7 @@ async function loadAdmin(){
     <div class="row" style="margin-top:8px"><button class="btn2" onclick="loadAdmin()">↻ Refresh dashboard</button></div>
     <h3>Pending orders</h3><div class="scroll-box">${orders || '<p class="muted">None 🎉</p>'}</div>
     ${(d.awaiting_orders||[]).length ? `<h3 style="margin-top:14px">⏳ Awaiting deposit / proof (${d.awaiting_orders.length})</h3>` +
-      '<div class="scroll-box">' + d.awaiting_orders.map(o=>`<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br><span class="small">user ${o.user_id} · waiting for deposit + proof — no action yet</span></span></div>`).join('') + '</div>' : ''}
+      '<div class="scroll-box">' + d.awaiting_orders.map(o=>`<div class="rate"><span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} ${o.pro?'⭐ PRO ':''}<b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)} $${Number(o.total_usd).toFixed(2)}<br><span class="small">user ${o.user_id} · waiting for deposit + proof — no action yet</span></span></div>`).join('') + '</div>' : ''}
     <h3 style="margin-top:14px">🏧 Pending withdrawals</h3>
     <div class="scroll-box">${(d.pending_withdrawals||[]).map(w=>`<div class="rate"><span><b>${esc(w.id)}</b> pay $${(Number(w.amount_usd)-Number(w.fee_usd||0)).toFixed(2)} <span class="small">(gross $${Number(w.amount_usd).toFixed(2)} − 5% fee $${Number(w.fee_usd||0).toFixed(2)})</span><br><span class="small">user ${w.user_id} · ${esc(w.method)} → ${esc(w.detail)}</span></span></div>
       <div class="row" style="margin-bottom:8px">
@@ -1216,6 +1250,8 @@ async function loadAdmin(){
         <select id="editCurrency"><option value="kes">KSh each</option><option value="usd">USD each</option></select></div>
       <div class="row"><input id="editMin" type="number" step="any" placeholder="Min sell amount">
         <input id="editMarketId" placeholder="Market ID (market only)"></div>
+      <label>Tracked tokens only (SLC/ATOK): KSh paid per $1 worth (SLC 105 · ATOK 100)</label>
+      <input id="editKesPerUsd" type="number" step="any" placeholder="KSh per $1 worth">
       <div id="editDiscountRow">
         <label>📉 Market discount — desk buys market minus this, sells market plus this</label>
         <div class="row"><select id="editDiscountType" onchange="discountHint('edit')">
@@ -1252,6 +1288,15 @@ async function loadAdmin(){
     <p class="small" id="stockCurrent"></p>
     <div class="row"><input id="liqCap" type="number" placeholder="Stock amount you hold">
       <button class="btn2" onclick="adminLiquidity()">Save stock</button></div>
+    <h3 style="margin-top:14px">⭐ Pro Mode — bulk better price</h3>
+    <p class="small">Toggle on Sell/Buy pages. Pro sell-to-desk pays bonus % more; Pro buy-from-desk charges discount % less. Below the minimum $ value Pro quotes are blocked. Users see only the final price + minimum, never the %.</p>
+    <label style="display:flex;gap:8px;align-items:center">
+      <input type="checkbox" id="proEnabled" style="width:auto" ${(d.pro_settings||{}).enabled?'checked':''}>
+      <span>Pro Mode enabled</span></label>
+    <div class="row"><input id="proMin" type="number" step="any" placeholder="Min trade $ value" value="${(d.pro_settings||{}).min_usd ?? 50}">
+      <input id="proSellPct" type="number" step="any" placeholder="Sell bonus %" value="${(d.pro_settings||{}).sell_bonus_pct ?? 2}"></div>
+    <div class="row"><input id="proBuyPct" type="number" step="any" placeholder="Buy discount %" value="${(d.pro_settings||{}).buy_discount_pct ?? 2}">
+      <button class="btn2" onclick="adminProSettings()">Save Pro settings</button></div>
     <h3 style="margin-top:14px">🤝 Escrow control</h3>
     ${d.escrow ? `<p class="muted">${esc(d.escrow.id)} · ${esc(d.escrow.item)} ·
       price $${Number(d.escrow.amount_usd).toFixed(2)} · fee $${Number(d.escrow.fee_usd).toFixed(2)} ·
@@ -1420,7 +1465,7 @@ function renderAdminOrders(){
   const rows=((window._adminData||{}).orders_all||[])
     .filter(o=>f==='all'||o.status===f);
   el.innerHTML = rows.map(o=>`<div class="rate" style="flex-direction:column;align-items:stretch">
-    <span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} <b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)}
+    <span>${o.direction==='buy'?'🛒 BUY':'💰 SELL'} ${o.pro?'⭐ PRO ':''}<b>${esc(o.id)}</b> ${o.amount} ${esc(o.symbol)}
     $${Number(o.total_usd).toFixed(2)} · <b>${esc(o.status)}</b><br>
     <span class="small">user ${o.user_id} · ${new Date(o.created_at*1000).toLocaleString()} ·
     ${esc(o.payout_method||'')} → ${esc(o.payout_detail||'')}<br>Proof: ${esc(o.proof||'—')}</span></span>
@@ -1593,6 +1638,7 @@ function adminEditToken(sym){
     : (t.price_usd||'');
   $('editCurrency').value=(t.pricing==='kes'||t.pricing==='tiered_kes')?'kes':'usd';
   $('editMin').value=t.min_amount||0; $('editMarketId').value=t.market_id||'';
+  if ($('editKesPerUsd')) $('editKesPerUsd').value=t.kes_per_usd ?? '';
   if ($('editDiscountType')) $('editDiscountType').value=t.discount_type||'pct';
   if ($('editDiscountValue')) $('editDiscountValue').value=(t.discount_value ?? 5);
   if ($('editDiscountRow')) $('editDiscountRow').style.display =
@@ -1614,7 +1660,9 @@ async function adminSaveTokenEdit(){ try{
     deposit:$('editDeposit').value.trim(),market_id:$('editMarketId').value.trim(),
     discount_type:$('editDiscountType')?$('editDiscountType').value:'pct',
     discount_value:$('editDiscountValue')&&$('editDiscountValue').value!==''
-      ?parseFloat($('editDiscountValue').value):null};
+      ?parseFloat($('editDiscountValue').value):null,
+    kes_per_usd:$('editKesPerUsd')&&$('editKesPerUsd').value!==''
+      ?parseFloat($('editKesPerUsd').value):null};
   if ($('editPrice').value!==''){ body.price=parseFloat($('editPrice').value);
     body.currency=$('editCurrency').value; }
   const r=await api('/api/admin/tokens/edit',body);
@@ -1741,6 +1789,13 @@ async function adminLiquidity(){ try{ const sym = $('stockSymbol').value;
 async function adminBuySpread(){ try{ const r=await api('/api/admin/buy-spread',
   {spread_pct:parseFloat($('buySpread').value)});
   toast('✅ Buy spread = '+r.buy_spread_pct+'%'); loadAdmin(); loadBuy();
+ }catch(e){ toast('❌ '+e.message); } }
+async function adminProSettings(){ try{ const r=await api('/api/admin/pro-settings',
+  {enabled:$('proEnabled').checked, min_usd:parseFloat($('proMin').value),
+   sell_bonus_pct:parseFloat($('proSellPct').value),
+   buy_discount_pct:parseFloat($('proBuyPct').value)});
+  toast('⭐ Pro '+(r.pro_settings.enabled?'ON':'OFF')+' · min $'+r.pro_settings.min_usd);
+  loadAdmin(); loadRates(); loadBuy();
  }catch(e){ toast('❌ '+e.message); } }
 async function adminEscrow(id,action){ try{
   const r=await api('/api/admin/escrow/decide',{escrow_id:id,action});
