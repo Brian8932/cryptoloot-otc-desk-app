@@ -105,6 +105,8 @@ font-size:13px;color:var(--muted)}
 @keyframes mq{from{transform:translateX(0)}to{transform:translateX(-50%)}}
 .refresh-icon{width:36px;height:36px;flex:0 0 36px;padding:0;border-radius:50%;background:var(--card2);
 border:1px solid var(--line);color:var(--orange2);font-size:19px;line-height:1}
+.refresh-icon.spinning{animation:spin .7s linear infinite;opacity:.6}
+@keyframes spin{to{transform:rotate(360deg)}}
 .support-corner{text-align:right;font-size:11px;line-height:1.35;color:var(--muted);flex:0 0 auto}
 .support-corner b{color:var(--text);font-size:11px}
 .scroll-box{max-height:340px;overflow-y:auto;overscroll-behavior:contain;
@@ -199,7 +201,9 @@ pre{overflow-wrap:anywhere}
       <button class="btn-advertise" onclick="go('advertise')">📣 Advertise<br><span class="small">Tasks for your group / socials</span></button>
       <button class="btn-accounts" onclick="openLink('https://t.me/Bitmaxie')">🔑 Sell Accounts<br><span class="small">LinkedIn · Tinder — DM @Bitmaxie</span></button>
     </div>
-    <div class="card" style="margin-top:12px"><h3>📊 Rates — We Buy</h3><div class="scroll-box scroll-tall" id="rates"></div>
+    <div class="card" style="margin-top:12px"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <h3 style="margin:0">📊 Rates — We Buy</h3>
+      <button class="refresh-icon" id="ratesRefresh" onclick="refreshRates(this)" aria-label="Refresh rates" title="Refresh rates">↻</button></div><div class="scroll-box scroll-tall" id="rates"></div>
       <p class="small" id="ratesNote" style="margin-top:8px"></p></div>
     <footer class="brand-footer">
       <div class="bf-side"><span class="bf-chip bf-chip-dark"><img src="logo-main.png" alt="CryptoLoot OTC Desk logo"></span>
@@ -634,6 +638,13 @@ function applyProUI(){
   if ($('buyProNote')) $('buyProNote').textContent = buyPro ? note : '';
   if (typeof rates !== 'undefined' && rates.length) renderSellOptions();
   if (typeof buyAssets !== 'undefined' && buyAssets.length) renderBuyOptions();
+}
+async function refreshRates(btn){
+  if (btn.disabled) return;
+  btn.disabled = true; btn.classList.add('spinning');
+  try{ await loadRates(); toast('✅ Rates updated'); }
+  catch(e){ toast('❌ Could not refresh rates'); }
+  finally{ btn.disabled = false; btn.classList.remove('spinning'); }
 }
 async function loadRates(){
   const d = await api('/api/rates'); rates = d.tokens;
