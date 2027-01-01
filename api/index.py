@@ -1444,10 +1444,12 @@ def apply_pro_quote(qq, direction):
 
 
 # ---------------- 24h % from buy-rate history ----------------
-# Non-market tokens: % change of the desk buy rate vs ~24h ago, from
-# rate_history snapshots (on rate change + throttled rates-board reads).
-# PI/WLD/SLC keep live market %; exchange assets show none; zero stock
-# shows 0% (Admin rule 2027-01-01).
+# Desk %: % change of the desk buy rate vs ~24h ago, from rate_history
+# snapshots (on rate change + throttled rates-board reads), for every
+# non-exchange token. Listed/market tokens (PI/WLD/SLC/ATOK/any market
+# type) show a SECOND real-market % in brackets; exchange assets show
+# none; zero stock desk % is 0% but the market bracket stays real
+# (Admin rules 2027-01-01).
 def _hist_rows():
     try:
         return _db_rows("SELECT symbol,price_usd,created_at FROM rate_history "
@@ -1465,7 +1467,7 @@ def _hist_map(rows=None):
     return m
 
 
-def record_rate_snapshot(symbol, price_usd, force=False):
+def record_rate_snapshot(symbol, price_usd, force=False, throttle_change=False):
     if not symbol or not price_usd or price_usd <= 0:
         return
     try:
@@ -1476,7 +1478,7 @@ def record_rate_snapshot(symbol, price_usd, force=False):
         if rows and not force:
             last_t, last_p = int(rows[0]["created_at"]), float(rows[0]["price_usd"] or 0)
             changed = last_p > 0 and abs(price_usd - last_p) / last_p > 0.001
-            if now - last_t < 6 * 3600 and not changed:
+            if now - last_t < 6 * 3600 and (throttle_change or not changed):
                 return
             if changed and now - last_t < 60:
                 return
@@ -1486,28 +1488,43 @@ def record_rate_snapshot(symbol, price_usd, force=False):
         pass  # history must never break rates/quotes
 
 
+def is_listed_market(tok):
+    """Listed/trackable token with a real external market %: market type
+    (PI/WLD/any Admin market token) or DEX/exchange-tracked (SLC/ATOK)."""
+    try:
+        if token_is_soon(tok) or token_type(tok) == "exchange":
+            return False
+        return bool(tracked_symbol(tok) or token_type(tok) == "market"
+                    or ((_tok(tok, "pricing") or "") == "market"
+                        and _tok(tok, "market_id")))
+    except Exception:
+        return False
+
+
 def snapshot_rates(toks):
     for t in toks:
         try:
-            if token_is_soon(t) or token_type(t) == "exchange" \
-                    or t["symbol"] in ("PI", "WLD", "SLC"):
-                continue  # live market % instead of history
-            record_rate_snapshot(t["symbol"], token_price(t))
+            if token_is_soon(t) or token_type(t) == "exchange":
+                continue
+            # Listed tokens: desk buy price moves with the market, so
+            # snapshot at most every 6h (history still gives ~24h base).
+            record_rate_snapshot(t["symbol"], token_price(t),
+                                 throttle_change=is_listed_market(t))
         except Exception:
             pass
 
 
 def change_24h(tok, stock=None, hist=None):
-    """24h % for Rates: market % for PI/WLD/SLC, buy-rate history for
-    the rest, None for exchange/coming-soon, 0.0 when out of stock."""
+    """Desk 24h % for Rates: buy-rate history for every non-exchange
+    token (listed included), None for exchange/coming-soon, 0.0 when
+    out of stock. Listed tokens ALSO carry market_change_24h_pct --
+    the real market % shown in brackets after this desk %."""
     try:
         if token_is_soon(tok) or token_type(tok) == "exchange":
             return None
         if stock is not None and stock <= 0:
             return 0.0
         sym = str(_tok(tok, "symbol", "") or "").upper()
-        if sym in ("PI", "WLD", "SLC"):
-            return market_change_24h(tok)
         cur = token_price(tok)
         if not cur:
             return 0.0
@@ -2093,20 +2110,29 @@ def buy_assets_public():
 
 
 def market_change_24h(tok):
-    """24h % change for live-market tokens (PI/WLD/SLC), else None."""
-    sym, mid = tok.get("symbol"), tok.get("market_id")
-    key = "SLCUSDT" if sym == "SLC" else mid
+    """Real-market 24h % for listed tokens only (PI/WLD via CoinGecko,
+    SLC via MEXC, ATOK via DexScreener, any market-type token via its
+    market_id); None for unlisted/exchange/coming-soon. Shown in
+    brackets after the desk %; real even when stock is zero."""
+    if not is_listed_market(tok):
+        return None
+    sym = str(_tok(tok, "symbol", "") or "").upper()
+    mid = _tok(tok, "market_id")
+    key = {"SLC": "SLCUSDT", "ATOK": "ATOKUSD"}.get(sym) or mid
     if not key:
         return None
     hit = _change_cache.get(key)
     if hit and time.time() - hit[0] < 300:
-        return hit[1]
+        return round(hit[1], 2)
+    # trigger a price fetch (which also fills the change cache)
     if sym == "SLC":
         slc_market_price_usd()
+    elif sym == "ATOK":
+        atok_market_price_usd()
     elif mid:
         market_price_usd(mid)
     hit = _change_cache.get(key)
-    return hit[1] if hit else None
+    return round(hit[1], 2) if hit else None
 
 
 def completed_order_counts():
@@ -2316,6 +2342,8 @@ def token_public(t, liq=None, counts=None, light=False, admin=False, hist=None):
                     is not None else None)} if (admin or light) else {}),
             "liquidity": stock, "in_stock": stock > 0 and token_is_live(t),
             "change_24h_pct": None if light else change_24h(t, stock, hist),
+            "market_change_24h_pct": (None if light
+                                      else market_change_24h(t)),
             "completed_orders": (counts or {}).get(t["symbol"], 0),
             "min_amount": t["min_amount"],
             "max_amount": t["max_amount"],
