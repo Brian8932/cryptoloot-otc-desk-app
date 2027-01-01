@@ -161,7 +161,7 @@ pre{overflow-wrap:anywhere}
 <div id="splash">
   <img src="logo-main.png" alt="CryptoLoot">
   <div class="brand">CryptoLoot OTC Desk</div>
-  <div class="tag">Sell Rubi, Sidra, ITLG, MEC, VERY, SLC, ATOK, PI, WLD, Airtm USDC &amp; exchange USDT — paid in 1 min – 6 hrs.</div>
+  <div class="tag">Sell Rubi, Sidra, ITLG, MEC, VERY, SLC, ATOK, CRMS, PI, WLD, Airtm USDC &amp; exchange USDT — paid in 1 min – 6 hrs.</div>
   <div class="spin" id="splashSpin"></div>
   <div id="auth" class="hidden" style="width:100%;max-width:340px">
     <p class="muted" style="margin-bottom:12px">One tap to sign in with Telegram — tap <b>Start</b> in the bot, then come back. After that the app opens straight to Home.</p>
@@ -444,6 +444,7 @@ const COIN_ICONS = {
   'SLC-USDC':   {img:'usdc', label:'$', bg:'#2775ca', fg:'#fff'},
   'MEC':        {label:'ME', bg:'#2e7d32', fg:'#fff'},
   'ATOK':       {label:'A',  bg:'#212121', fg:'#ffb300'},
+  'CRMS':       {label:'CR', bg:'#4a148c', fg:'#fff'},
   'AIRTM-USDC': {label:'Ai', bg:'#1e88e5', fg:'#fff'},   /* Airtm blue */
   'PI':         {label:'π',  bg:'#5e35b1', fg:'#ffd54f'},
   'WLD':        {label:'W',  bg:'#000',    fg:'#fff'},
@@ -1271,7 +1272,7 @@ async function loadAdmin(){
         <select id="editCurrency"><option value="kes">KSh each</option><option value="usd">USD each</option></select></div>
       <div class="row"><input id="editMin" type="number" step="any" placeholder="Min sell amount">
         <input id="editMarketId" placeholder="Market ID (market only)"></div>
-      <label>Tracked tokens only (SLC/ATOK): KSh paid per $1 worth (SLC 105 · ATOK 100)</label>
+      <label>Tracked tokens only (SLC/ATOK/CRMS): KSh paid per $1 worth (SLC 105 · ATOK 100 · CRMS 100)</label>
       <input id="editKesPerUsd" type="number" step="any" placeholder="KSh per $1 worth">
       <div id="editDiscountRow">
         <label>📉 Market discount — desk buys market minus this, sells market plus this</label>
@@ -1301,7 +1302,7 @@ async function loadAdmin(){
     <p class="small">Fill ONE box only — the current rate is prefilled. Saving refreshes the dashboard.</p>
     <button class="btn2" onclick="adminRate()">Save rate</button>
     <h3 style="margin-top:14px">🛒 Buy from Desk — unlisted spread & stock</h3>
-    <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK). PI sells at market +KSh 2, WLD +KSh 5, SLC +5% (market discount set per token in Edit); exchange USDT &amp; USDC at live USD/KES. Stock grows automatically when you mark a sell-to-desk order Paid (+amount you bought). Reserved on buy order, restored on cancel/reject, deducted when a buy order is paid. Save stock only to correct/set a starting amount.</p>
+    <p class="small">Spread applies to unlisted tokens only (SDA/RUBI/VERY/ITLG/MEC/ATOK/CRMS). PI sells at market +KSh 2, WLD +KSh 5, SLC +5% (market discount set per token in Edit); exchange USDT &amp; USDC at live USD/KES. Stock grows automatically when you mark a sell-to-desk order Paid (+amount you bought). Reserved on buy order, restored on cancel/reject, deducted when a buy order is paid. Save stock only to correct/set a starting amount.</p>
     <div class="row"><input id="buySpread" type="number" placeholder="Spread %" value="${d.buy_spread_pct ?? 25}">
       <button class="btn2" onclick="adminBuySpread()">Save spread %</button></div>
     <label>Stock asset</label>
