@@ -51,7 +51,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
 1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Desk prices may differ from market prices. The quote shown before you confirm is the final price you receive or pay for that order. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the payment details shown for your order (M-Pesa, USDT BSC (BEP20) address, or another listed method), submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
 1c. ⭐ Pro Mode: bulk trades in the Mini App (Sell/Buy pages, Normal | Pro toggle) on the assets Admin has included in Pro, at the Pro price shown in your quote, from the minimum amount shown for that asset. Below that minimum, or for assets not in Pro, Pro quotes are blocked — use Normal mode. The quote shown before you confirm is final; Admin may change or switch off Pro Mode anytime.
-2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Some assets (e.g. PI, WLD, SLC, ATOK) move especially fast. Conversion: $1 = KSh __USD_KES__. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
+2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Some assets (e.g. PI, WLD, SLC, ATOK, CRMS) move especially fast. Conversion: $1 = KSh __USD_KES__. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
 5. Payout goes only to the M-Pesa number / Binance UID / USDT wallet you submitted. Wrong details you submitted are your responsibility.
@@ -329,12 +329,35 @@ def ensure_schema():
                         "https://t.me/crypto_loot001", 0.01, 0, int(time.time())))
     except Exception:
         pass
+    ensure_crms_token()
     _schema_done = True
     _schema_db = db
     try:
         correct_paid_out_credits()
     except Exception:
         pass  # never block the app; bot startup retries
+
+
+
+def ensure_crms_token():
+    """Seed CRMS live if absent (idempotent; never overwrites Admin
+    edits). DEX-tracked like ATOK; stock starts 0. Deposit defaults
+    to Admin's EVM address on Polygon, editable in Edit Token."""
+    try:
+        if q1("SELECT symbol FROM tokens WHERE symbol='CRMS'"):
+            return
+        db.execute("UPDATE tokens SET sort=sort+1 WHERE sort>=8")
+        db.execute(
+            "INSERT INTO tokens(symbol,name,category,price_usd,market_id,"
+            "discount_pct,referral_eligible,sort,pricing,price_kes,tiers,"
+            "min_amount,deposit_info,token_type,status,kes_per_usd,active) "
+            "VALUES('CRMS','CRMS (Cryptomus)','otc',0,NULL,0,1,8,'kes',0,'',"
+            "0,?,'unlisted','live',0,1)", (CRMS_DEPOSIT_INFO,))
+        db.execute("INSERT OR IGNORE INTO buy_liquidity(symbol,cap_amount,"
+                   "buy_price_usd,updated_at) VALUES('CRMS',0,0,?)",
+                   (int(time.time()),))
+    except Exception:
+        pass  # bot startup retries; never block the app
 
 
 def admin_stats():
@@ -1322,46 +1345,73 @@ def _db_exec(sql, args=()):
     db.execute(sql, args)
 
 
-# ---------------- tracked tokens (SLC MEXC + ATOK DEX) ----------------
+# ---------------- tracked tokens (SLC MEXC + ATOK/CRMS DEX) ----------------
 # Payout = amount x live USD price x kes_per_usd (KSh paid per $1 worth).
-# SLC default KSh105, ATOK default KSh100; Admin can change per token
+# SLC default KSh105, ATOK/CRMS default KSh100; Admin can change per token
 # (tokens.kes_per_usd, 0 = default). ATOK = Atok on BSC
 # 0x900650c66c8d317df5cacc2ea0d2f39549ba8632, price via DexScreener
 # public API (highest-liquidity BSC pair; liquidity is thin ~$300, so
 # sanity bounds + last-known fallback guard the quote).
 ATOK_CONTRACT = "0x900650c66c8d317df5cacc2ea0d2f39549ba8632"
 ATOK_FALLBACK_USD = 0.00032  # last known DEX price if DexScreener down
-TRACKED_KES_PER_USD_DEFAULTS = {"SLC": 105.0, "ATOK": 100.0}
+# CRMS = Cryptomus token on Polygon; DEX liquidity is very thin, so
+# sanity bounds + last-known fallback guard the quote like ATOK.
+CRMS_CONTRACT = "0x4d47b90fb03b5c35960ebcdccfe30b1e48e36589"
+CRMS_FALLBACK_USD = 0.0117  # last known DEX price if DexScreener down
+CRMS_DEPOSIT_INFO = ("Send CRMS (Polygon network only) to:\n"
+                     "<code>0x43594ab1cc1eae018c14ae3bddba2c842621d057</code>\n"
+                     "⚠️ Polygon network only — wrong network = lost funds.")
+DEX_TRACKED = {
+    "ATOK": {"contract": ATOK_CONTRACT, "chain": "bsc",
+             "fallback": ATOK_FALLBACK_USD, "max_price": 0.01,
+             "cache": "ATOKUSD"},
+    "CRMS": {"contract": CRMS_CONTRACT, "chain": "polygon",
+             "fallback": CRMS_FALLBACK_USD, "max_price": 2.0,
+             "cache": "CRMSUSD"},
+}
+TRACKED_KES_PER_USD_DEFAULTS = {"SLC": 105.0, "ATOK": 100.0, "CRMS": 100.0}
 
 
-def atok_market_price_usd():
-    """Live ATOK/USD from DexScreener, cached 60s, fallback last known."""
+def dex_market_price_usd(sym):
+    """Live DEX USD price from DexScreener (highest-liquidity pair on
+    the token's chain), cached 60s, sanity-bounded, fallback last
+    known. Also fills the 24h change cache for the Market bracket."""
+    cfg = DEX_TRACKED[sym]
     now = time.time()
-    hit = _price_cache.get("ATOKUSD")
+    hit = _price_cache.get(cfg["cache"])
     if hit and now - hit[0] < 60:
         return hit[1]
     try:
         req = urllib.request.Request(
-            "https://api.dexscreener.com/latest/dex/tokens/" + ATOK_CONTRACT,
+            "https://api.dexscreener.com/latest/dex/tokens/" + cfg["contract"],
             headers={"User-Agent": "CLOTD/1.0"})
         with urllib.request.urlopen(req, timeout=3) as r:
             data = json.loads(r.read())
         pairs = [p for p in (data.get("pairs") or [])
-                 if p.get("chainId") == "bsc" and p.get("priceUsd")]
+                 if p.get("chainId") == cfg["chain"] and p.get("priceUsd")]
         if pairs:
             best = max(pairs, key=lambda p: float(
                 (p.get("liquidity") or {}).get("usd") or 0))
             price = float(best["priceUsd"])
-            if 0 < price < 0.01:  # sanity: ATOK trades ~$0.0003
-                _price_cache["ATOKUSD"] = (now, price)
+            if 0 < price < cfg["max_price"]:  # sanity bound per token
+                _price_cache[cfg["cache"]] = (now, price)
                 ch = (best.get("priceChange") or {}).get("h24")
                 if ch is not None:
-                    _change_cache["ATOKUSD"] = (now, float(ch))
+                    _change_cache[cfg["cache"]] = (now, float(ch))
                 return price
     except Exception as e:
-        print("ATOK market price error", e)
-    return hit[1] if hit else ATOK_FALLBACK_USD
+        print(sym, "market price error", e)
+    return hit[1] if hit else cfg["fallback"]
 
+
+def atok_market_price_usd():
+    """Live ATOK/USD from DexScreener, cached 60s, fallback last known."""
+    return dex_market_price_usd("ATOK")
+
+
+def crms_market_price_usd():
+    """Live CRMS/USD (Polygon) from DexScreener, cached 60s, fallback."""
+    return dex_market_price_usd("CRMS")
 
 def tracked_symbol(tok):
     sym = str(_tok(tok, "symbol", "") or "").upper()
@@ -1385,6 +1435,8 @@ def tracked_market_usd(tok):
         return slc_market_price_usd()
     if sym == "ATOK":
         return atok_market_price_usd()
+    if sym == "CRMS":
+        return crms_market_price_usd()
     return None
 
 
@@ -1481,7 +1533,7 @@ def pro_quote(tok, amount, direction):
 # ---------------- 24h % from buy-rate history ----------------
 # Desk %: % change of the desk buy rate vs ~24h ago, from rate_history
 # snapshots (on rate change + throttled rates-board reads), for every
-# non-exchange token. Listed/market tokens (PI/WLD/SLC/ATOK/any market
+# non-exchange token. Listed/market tokens (PI/WLD/SLC/ATOK/CRMS/any market
 # type) show a SECOND real-market % in brackets; exchange assets show
 # none; zero stock desk % is 0% but the market bracket stays real
 # (Admin rules 2027-01-01).
@@ -1525,7 +1577,7 @@ def record_rate_snapshot(symbol, price_usd, force=False, throttle_change=False):
 
 def is_listed_market(tok):
     """Listed/trackable token with a real external market %: market type
-    (PI/WLD/any Admin market token) or DEX/exchange-tracked (SLC/ATOK)."""
+    (PI/WLD/any Admin market token) or DEX/exchange-tracked (SLC/ATOK/CRMS)."""
     try:
         if token_is_soon(tok) or token_type(tok) == "exchange":
             return False
@@ -1661,7 +1713,7 @@ def _market_sell_usd(tok, market_usd):
 def _cached_market_usd(tok):
     """Last fetched market USD (no network) or None; for effective %."""
     sym = str(_tok(tok, "symbol", "") or "").upper()
-    key = {"SLC": "SLCUSDT", "ATOK": "ATOKUSD"}.get(sym) or _tok(tok, "market_id")
+    key = {"SLC": "SLCUSDT", "ATOK": "ATOKUSD", "CRMS": "CRMSUSD"}.get(sym) or _tok(tok, "market_id")
     hit = _price_cache.get(key) if key else None
     return hit[1] if hit and time.time() - hit[0] < 300 else None
 
@@ -1797,14 +1849,14 @@ def price_short(tok):
 
 
 # Sell-side pricing classes (2026-12-30 correction):
-# - unlisted (SDA/RUBI/VERY/ITLG/MEC/ATOK): desk buy price + spread (25%)
+# - unlisted (SDA/RUBI/VERY/ITLG/MEC/ATOK/CRMS): desk buy price + spread (25%)
 # - market (PI/WLD/SLC + listed): desk buys market minus the token's
 #   discount and sells market plus it -- PI flat KSh 2, WLD flat KSh 5,
 #   other market tokens 5% unless Admin sets %/flat per token;
 #   SLC buy side keeps KSh105 per $1 worth as set by Admin (sell +5%)
 # - fx (exchange USDT, Airtm/Silencio USDC): desk sells at the live
 #   USD->KES market rate, never above market; buy tiers unchanged.
-UNLISTED_SYMBOLS = {"SDA", "RUBI", "VERY", "ITLG", "MEC", "ATOK"}
+UNLISTED_SYMBOLS = {"SDA", "RUBI", "VERY", "ITLG", "MEC", "ATOK", "CRMS"}
 MARKET_SYMBOLS = {"PI", "WLD", "SLC"}
 FX_SYMBOLS = {"AIRTM-USDC", "SLC-USDC"}
 _fx_cache = {}
@@ -2149,14 +2201,14 @@ def buy_assets_public():
 
 def market_change_24h(tok):
     """Real-market 24h % for listed tokens only (PI/WLD via CoinGecko,
-    SLC via MEXC, ATOK via DexScreener, any market-type token via its
+    SLC via MEXC, ATOK/CRMS via DexScreener, any market-type token via its
     market_id); None for unlisted/exchange/coming-soon. Shown in
     brackets after the desk %; real even when stock is zero."""
     if not is_listed_market(tok):
         return None
     sym = str(_tok(tok, "symbol", "") or "").upper()
     mid = _tok(tok, "market_id")
-    key = {"SLC": "SLCUSDT", "ATOK": "ATOKUSD"}.get(sym) or mid
+    key = {"SLC": "SLCUSDT", "ATOK": "ATOKUSD", "CRMS": "CRMSUSD"}.get(sym) or mid
     if not key:
         return None
     hit = _change_cache.get(key)
@@ -2167,6 +2219,8 @@ def market_change_24h(tok):
         slc_market_price_usd()
     elif sym == "ATOK":
         atok_market_price_usd()
+    elif sym == "CRMS":
+        crms_market_price_usd()
     elif mid:
         market_price_usd(mid)
     hit = _change_cache.get(key)
