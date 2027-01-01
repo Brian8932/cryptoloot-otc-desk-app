@@ -50,7 +50,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
 1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Desk prices may differ from market prices. The quote shown before you confirm is the final price you receive or pay for that order. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the payment details shown for your order (M-Pesa, USDT BSC (BEP20) address, or another listed method), submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
-1c. ⭐ Pro Mode: bulk trades in the Mini App (Sell/Buy pages, Normal | Pro toggle) get a better price from the minimum trade value shown in the app. Below that minimum Pro quotes are blocked — use Normal mode. The quote shown before you confirm is final; Admin may change or switch off Pro Mode anytime.
+1c. ⭐ Pro Mode: bulk trades in the Mini App (Sell/Buy pages, Normal | Pro toggle) on the assets Admin has included in Pro, at the Pro price shown in your quote, from the minimum amount shown for that asset. Below that minimum, or for assets not in Pro, Pro quotes are blocked — use Normal mode. The quote shown before you confirm is final; Admin may change or switch off Pro Mode anytime.
 2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Some assets (e.g. PI, WLD, SLC, ATOK) move especially fast. Conversion: $1 = KSh __USD_KES__. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
@@ -264,6 +264,11 @@ def ensure_schema():
         "ALTER TABLE referral_credits ADD COLUMN reason TEXT DEFAULT ''",
         "ALTER TABLE tokens ADD COLUMN kes_per_usd REAL DEFAULT 0",
         "ALTER TABLE orders ADD COLUMN pro INTEGER DEFAULT 0",
+        "ALTER TABLE tokens ADD COLUMN pro_included INTEGER DEFAULT 0",
+        "ALTER TABLE tokens ADD COLUMN pro_min_amount REAL DEFAULT 0",
+        "ALTER TABLE tokens ADD COLUMN pro_buy_price REAL DEFAULT 0",
+        "ALTER TABLE tokens ADD COLUMN pro_sell_price REAL DEFAULT 0",
+        "ALTER TABLE tokens ADD COLUMN pro_currency TEXT DEFAULT ''",
         "CREATE TABLE IF NOT EXISTS rate_history("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, price_usd REAL,"
         "created_at INTEGER)",
@@ -1396,51 +1401,81 @@ def usd_rate_display(p):
     return f"{fmt_price(p)} (\u2248KSh {_trim_num(p * USD_KES, 4)}) each"
 
 
-# ---------------- Pro Mode (bulk, better price) ----------------
-# Toggle on Sell/Buy pages. Admin sets enable/min USD value/better %.
-# Sell-to-desk Pro pays bonus % more; Buy-from-desk Pro charges
-# discount % less. Mechanics hidden: user sees final price + min only.
-def pro_settings():
-    def _f(key, default):
+# ---------------- Pro Mode (bulk, Admin-set per-token prices) ----------------
+# Toggle on Sell/Buy pages. Admin picks which tokens are in Pro and sets,
+# per token: minimum amount (token units, not $), the Pro price we BUY at
+# (user sells to desk) and the Pro price we SELL at (user buys from desk),
+# in KSh or USD. Only included tokens appear in Pro mode; the user sees
+# only the final price in the quote.
+def pro_currency(tok):
+    cur = str(_tok(tok, "pro_currency") or "").lower()
+    if cur in ("kes", "usd"):
+        return cur
+    return "kes" if (_tok(tok, "pricing") or "usd") in ("kes", "tiered_kes", "market") else "usd"
+
+
+def pro_token_config(tok):
+    def _f(key):
         try:
-            return float(setting(key, str(default)))
+            return float(_tok(tok, key) or 0)
         except Exception:
-            return float(default)
+            return 0.0
+    return {"symbol": tok["symbol"], "name": _tok(tok, "name") or tok["symbol"],
+            "included": bool(_tok(tok, "pro_included")),
+            "min_amount": _f("pro_min_amount"),
+            "buy_price": _f("pro_buy_price"),
+            "sell_price": _f("pro_sell_price"),
+            "currency": pro_currency(tok)}
+
+
+def pro_settings(tokens=None):
+    if tokens is None:
+        try:
+            tokens = all_tokens()
+        except Exception:
+            tokens = []
     return {"enabled": setting("pro_enabled", "1") == "1",
-            "min_usd": max(0.0, _f("pro_min_usd", 50)),
-            "sell_bonus_pct": min(50.0, max(0.0, _f("pro_sell_bonus_pct", 2))),
-            "buy_discount_pct": min(50.0, max(0.0, _f("pro_buy_discount_pct", 2)))}
+            "tokens": [pro_token_config(t) for t in tokens]}
 
 
 def pro_public():
     s = pro_settings()
-    return {"enabled": s["enabled"], "min_usd": s["min_usd"]}
+    inc = [t for t in s["tokens"] if t["included"]]
+    return {"enabled": bool(s["enabled"] and inc),
+            "symbols": [t["symbol"] for t in inc],
+            "mins": {t["symbol"]: t["min_amount"] for t in inc}}
 
 
-def apply_pro_quote(qq, direction):
-    """direction 'sell' = user sells to desk, 'buy' = user buys from desk.
-    Raises ValueError below the Pro minimum / when Pro is off."""
-    s = pro_settings()
-    if not s["enabled"]:
+def pro_quote(tok, amount, direction):
+    """direction 'sell' = user sells to desk (we buy at pro_buy_price),
+    'buy' = user buys from desk (we sell at pro_sell_price).
+    Raises ValueError if token not in Pro / below its minimum amount."""
+    if setting("pro_enabled", "1") != "1":
         raise ValueError("Pro Mode is off right now — use Normal mode.")
-    if qq["total_usd"] < s["min_usd"]:
+    cfg = pro_token_config(tok)
+    if not cfg["included"]:
+        raise ValueError(f"⭐ {tok['symbol']} is not in Pro Mode — "
+                         "pick a Pro asset or switch to Normal mode.")
+    amount = float(amount)
+    if amount < cfg["min_amount"]:
         raise ValueError(
-            f"⭐ Pro Mode is for bulk trades from ${s['min_usd']:g} — "
-            f"this trade is ${qq['total_usd']:,.2f}. Increase the amount "
-            "or switch to Normal mode.")
-    pct = s["sell_bonus_pct"] if direction == "sell" else -s["buy_discount_pct"]
-    factor = 1 + pct / 100.0
-    out = dict(qq)
-    out["price_usd"] = qq["price_usd"] * factor
-    out["total_usd"] = qq["total_usd"] * factor
-    out["total_kes"] = qq["total_kes"] * factor
-    if str(qq.get("display", "")).endswith("per $1"):
-        out["display"] = f"KSh {_trim_num(out['price_usd'] * USD_KES, 2)} per $1"
+            f"⭐ Pro Mode for {tok['symbol']} starts from "
+            f"{cfg['min_amount']:g} {tok['symbol']} — this trade is "
+            f"{amount:g}. Increase the amount or switch to Normal mode.")
+    price = cfg["buy_price"] if direction == "sell" else cfg["sell_price"]
+    if price <= 0:
+        raise ValueError("Pro price is updating — try Normal mode.")
+    if cfg["currency"] == "kes":
+        total_kes = amount * price
+        qq = {"price_usd": price / USD_KES, "total_usd": total_kes / USD_KES,
+              "total_kes": total_kes, "display": kes_rate_display(price)}
     else:
-        out["display"] = (f"KSh {_trim_num(out['price_usd'] * USD_KES, 4)} "
-                          f"(\u2248{fmt_price(out['price_usd'])}) each")
-    out["pro"] = True
-    return out
+        total_usd = amount * price
+        qq = {"price_usd": price, "total_usd": total_usd,
+              "total_kes": total_usd * USD_KES,
+              "display": usd_rate_display(price)}
+    qq["pro"] = True
+    return qq
 
 
 # ---------------- 24h % from buy-rate history ----------------
@@ -1670,7 +1705,7 @@ def _quote_impl(tok, amount, pro=False):
         qq = {"price_usd": m * kes_per_usd(tok) / USD_KES,
               "total_usd": total_kes / USD_KES, "total_kes": total_kes,
               "display": tracked_display(tok, m)}
-        return apply_pro_quote(qq, "sell") if pro else qq
+        return qq
     if pricing == "kes":
         if not tok.get("price_kes"):
             return None
@@ -1696,10 +1731,9 @@ def _quote_impl(tok, amount, pro=False):
 
 
 def quote(tok, amount, pro=False):
-    qq = _quote_impl(tok, amount, pro)
-    if qq is None or not pro or qq.get("pro"):
-        return qq
-    return apply_pro_quote(qq, "sell")
+    if pro:
+        return pro_quote(tok, amount, "sell")
+    return _quote_impl(tok, amount)
 
 
 def price_display(tok):
@@ -2063,6 +2097,10 @@ def buy_price_display(tok):
 
 
 def buy_quote(tok, amount, pro=False):
+    if pro:
+        qq = pro_quote(tok, amount, "buy")
+        qq["pricing_kind"] = "pro"
+        return qq
     kind = sell_pricing_kind(tok)
     if kind == "fx":
         fx = fx_usd_kes()
@@ -2070,7 +2108,7 @@ def buy_quote(tok, amount, pro=False):
               "total_kes": float(amount) * fx,
               "display": buy_price_display(tok),
               "pricing_kind": kind, "fx_usd_kes": fx}
-        return apply_pro_quote(qq, "buy") if pro else qq
+        return qq
     unit = buy_unit_price_usd(tok)
     if unit is None:
         return None
@@ -2079,7 +2117,7 @@ def buy_quote(tok, amount, pro=False):
           "total_kes": total_usd * USD_KES,
           "display": buy_price_display(tok),
           "pricing_kind": kind}
-    return apply_pro_quote(qq, "buy") if pro else qq
+    return qq
 
 
 def buy_liquidity_map():
@@ -2803,7 +2841,7 @@ class handler(BaseHTTPRequestHandler):
                                         next(iter(ADMIN_IDS), 0)),
                 "buy_liquidity": liquidity,
                 "buy_spread_pct": safe("buy_spread_pct", buy_spread_pct, 25),
-                "pro_settings": safe("pro_settings", pro_settings, {}),
+                "pro_settings": safe("pro_settings", lambda: pro_settings(token_rows), {}),
                 "advertise": safe("advertise", lambda: advertise_state(
                     (stats or {}).get("users")), {}),
                 "pending_ads": pending_ads,
@@ -3429,18 +3467,37 @@ class handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "user_id": target,
                                "trust": trust_profile(target)})
         if path == "/api/admin/pro-settings":
-            try:
-                min_usd = float(data.get("min_usd"))
-                sell_pct = float(data.get("sell_bonus_pct"))
-                buy_pct = float(data.get("buy_discount_pct"))
-            except (TypeError, ValueError):
-                raise ValueError("Enter Pro minimum $ and both % values.")
-            if min_usd < 0 or not (0 <= sell_pct <= 50) or not (0 <= buy_pct <= 50):
-                raise ValueError("Pro minimum must be >= $0 and % values 0-50.")
+            rows = data.get("tokens")
+            if not isinstance(rows, list):
+                raise ValueError("Send the Pro token list.")
+            ensure_schema()
+            known = {t["symbol"] for t in all_tokens()}
+            cleaned = []
+            for r in rows:
+                sym = str((r or {}).get("symbol") or "").upper()
+                if sym not in known:
+                    raise ValueError(f"Unknown token {sym or '(blank)'}.")
+                try:
+                    min_amt = float(r.get("min_amount") or 0)
+                    buy_p = float(r.get("buy_price") or 0)
+                    sell_p = float(r.get("sell_price") or 0)
+                except (TypeError, ValueError):
+                    raise ValueError(f"{sym}: enter numbers for minimum and prices.")
+                cur = str(r.get("currency") or "").lower()
+                if cur not in ("kes", "usd"):
+                    raise ValueError(f"{sym}: choose KSh or USD.")
+                if min_amt < 0 or buy_p < 0 or sell_p < 0:
+                    raise ValueError(f"{sym}: minimum and prices cannot be negative.")
+                if r.get("included") and (min_amt <= 0 or buy_p <= 0 or sell_p <= 0):
+                    raise ValueError(f"{sym}: to include in Pro, set a minimum amount "
+                                     "and both Pro prices (we buy at / we sell at).")
+                cleaned.append((1 if r.get("included") else 0, min_amt, buy_p,
+                                sell_p, cur, sym))
+            for vals in cleaned:
+                db.execute("UPDATE tokens SET pro_included=?,pro_min_amount=?,"
+                           "pro_buy_price=?,pro_sell_price=?,pro_currency=? "
+                           "WHERE symbol=?", vals)
             set_setting("pro_enabled", "1" if data.get("enabled") else "0")
-            set_setting("pro_min_usd", min_usd)
-            set_setting("pro_sell_bonus_pct", sell_pct)
-            set_setting("pro_buy_discount_pct", buy_pct)
             return self._json({"ok": True, "pro_settings": pro_settings()})
         if path == "/api/admin/buy-spread":
             try:
