@@ -311,7 +311,7 @@ pre{overflow-wrap:anywhere}
     <div class="card" id="refBody">Loading…</div>
     <div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
       <h3 style="margin:0">🎯 Tasks — earn extra</h3>
-      <button class="refresh-icon" onclick="loadTasks()" aria-label="Refresh tasks" title="Refresh tasks">↻</button></div>
+      <button class="refresh-icon" id="tasksRefresh" onclick="refreshTasks(this)" aria-label="Refresh tasks" title="Refresh tasks">↻</button></div>
       <p class="muted" style="margin-bottom:8px">Auto tasks verify in ~5 minutes. Manual-review tasks: submit the proof Admin asks for — reward credits after approval. One claim per task, first come first served.</p>
       <div class="scroll-box" id="taskBody">Loading…</div></div>
   </section>
@@ -996,9 +996,9 @@ async function adSubmit(){
     adShotB64=''; loadAdvertise();
   }catch(e){ toast('❌ '+e.message); }
 }
-async function loadReferrals(){
+async function loadReferrals(throwOnError){
   const d = await api('/api/referrals').catch(e=>({error:e.message}));
-  if (d.error) return $('refBody').textContent = d.error;
+  if (d.error){ $('refBody').textContent = d.error; if (throwOnError) throw new Error(d.error); return; }
   $('refBody').innerHTML = `<div class="big">${d.count}</div><div class="muted">people invited</div>
     <p style="margin:12px 0">Earn <b>$${d.bonus_usd.toFixed(3)}</b> per completed OTC/market sell by your invite,
     <b>$${d.bonus_exchange_usd.toFixed(3)}</b> on exchange USDT + Airtm sells.</p>
@@ -1006,7 +1006,14 @@ async function loadReferrals(){
     <div class="rate"><span>Unpaid</span><b>$${(d.unpaid_usd ?? d.balance_usd).toFixed(2)}</b></div>
     <label>Your invite link</label><div class="mono">${esc(d.link)}</div>
     <button class="btn" style="margin-top:10px" onclick="copyText('${esc(d.link)}','Invite link copied')">Copy invite link</button>`;
-  loadTasks();
+  await loadTasks(throwOnError);
+}
+async function refreshTasks(btn){
+  if (btn.disabled) return;
+  btn.disabled = true; btn.classList.add('spinning');
+  try{ await loadReferrals(true); toast('✅ Tasks updated'); }
+  catch(e){ toast('❌ Could not refresh tasks'); }
+  finally{ btn.disabled = false; btn.classList.remove('spinning'); }
 }
 function taskReqText(t){
   const bits=[];
@@ -1015,9 +1022,9 @@ function taskReqText(t){
   if (t.req_username) bits.push('your account username');
   return bits.length ? 'Proof needed: '+bits.join(' + ') : '';
 }
-async function loadTasks(){
+async function loadTasks(throwOnError){
   const d = await api('/api/tasks').catch(e=>({error:e.message}));
-  if (d.error) return $('taskBody').textContent = d.error;
+  if (d.error){ $('taskBody').textContent = d.error; if (throwOnError) throw new Error(d.error); return; }
   const visible = d.tasks.filter(t => t.my_status !== 'credited');
   window._tasks = {}; visible.forEach(t=>window._tasks[t.id]=t);
   if (!visible.length){ $('taskBody').innerHTML = '<span class="muted">No tasks right now — check back soon for new ones.</span>'; return; }
