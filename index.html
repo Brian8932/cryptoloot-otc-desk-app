@@ -1141,6 +1141,34 @@ function savedDepositOptions(d){
   (d.tokens||[]).forEach(t=>add((t.token_type==='exchange'?'🏦 ':'🪙 ')+t.symbol+' deposit',t.deposit_copy));
   return out.join('');
 }
+function buyDestinationsHtml(d){
+  const pay=(d&&d.payment_details)||{};
+  const extras=((d&&d.payment_methods)||[]).filter(m=>m.active&&m.for_buy);
+  const row=(label,value,note='')=>`<div class="rate"><span><b>${esc(label)}</b>${note?' <span class="small">('+esc(note)+')</span>':''}<br><span class="small">${esc(value||'⚠️ not set')}</span></span>${value?`<button class="btn2" style="padding:7px 10px" data-copy="${esc(value)}" onclick="copyText(this.dataset.copy,'Copied')">📋 Copy</button>`:''}</div>`;
+  return `<div id="buyDestinations" style="margin:10px 0">
+    <h4 style="margin:0 0 4px">💳 Where buyers pay you</h4>
+    <p class="small">After a buyer places a Buy-from-Desk order, they are shown these destinations to send payment to:</p>
+    <div class="scroll-box">
+      ${row('📱 M-Pesa',pay.buy_mpesa)}
+      ${row('💲 USDT BSC (BEP20)',pay.buy_bsc)}
+      ${extras.map(m=>row('💳 '+m.label,m.value,m.note||'')).join('')}
+    </div>
+    ${extras.length?'':'<p class="small">No extra Buy destinations yet — add an exchange UID (e.g. Binance UID) or another address below and tick 🛒 Buy.</p>'}
+    <p class="small">Exchange UIDs in the token list are where <b>sellers</b> send USDT to you. For <b>buyers</b> to pay you by exchange UID, add it as a payment method ticked 🛒 Buy.</p>
+    <button class="btn2" onclick="goToBuyPaymentMethods()">➕ Add / edit address or exchange UID</button>
+  </div>`;
+}
+function goToBuyPaymentMethods(){
+  const det=[...document.querySelectorAll('#adminBody details')]
+    .find(x=>(x.dataset.key||'').includes('My addresses'));
+  if (det) det.open=true;
+  if ($('pmBuy') && !$('pmId').value) $('pmBuy').checked=true;
+  const target=$('pmLabel')||$('adminPayMethods');
+  setTimeout(()=>{ if (!target) return;
+    target.scrollIntoView({behavior:'smooth',block:'center'});
+    if (target.focus) target.focus({preventScroll:true}); },60);
+  toast('💳 Add the address/UID, tick 🛒 Buy, then save');
+}
 function pickSavedDeposit(sel,targetId){
   if (!sel.value) return;
   $(targetId).value=sel.value;
@@ -1343,6 +1371,7 @@ async function loadAdmin(){
     <button class="btn2" onclick="adminRate()">Save rate</button>
     <h3 style="margin-top:14px">🛒 Buy from Desk — sell price & stock</h3>
     <p class="small">Select the token (all tokens, including ones you add later), type in <b>ONE box only</b> — Spread %, Sell price KSh, or Sell price $ — and the other two fill themselves. Then set <b>Stock</b> and tap the <b>one Save</b>. <b>Example:</b> RUBI you buy at KSh 1.4. Type sell price <b>KSh 1.75</b> → spread becomes <b>25%</b> and sell price <b>$0.0134</b> ($1 = KSh ${(d.buy_pricing||{}).usd_kes ?? 130.5}). <b>Any sell price you want — no limits.</b> Market/FX tokens (PI/WLD/SLC, exchange USDT/USDC) keep their market/FX sell price — shown read-only, you only set their stock here. Stock also grows automatically when you mark a sell-to-desk order Paid; reserved on buy order, restored on cancel/reject, deducted when a buy order is paid.</p>
+    ${buyDestinationsHtml(d)}
     <label>Token</label>
     <select id="bpSymbol" onchange="adminBuyPricingChange()">${(((d.buy_pricing||{}).tokens)||[]).map(t=>`<option value="${esc(t.symbol)}" ${t.symbol===(window._bpSymbol||'')?'selected':''}>${esc(t.symbol)} — ${esc(t.name)} · stock ${t.stock ?? 0}</option>`).join('') || '<option value="">No tokens yet</option>'}</select>
     <p class="small" id="bpCurrent"></p>
