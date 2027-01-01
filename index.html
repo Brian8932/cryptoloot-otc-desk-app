@@ -596,7 +596,7 @@ async function start(){
     if (wantsAdmin()) go('admin');
   }
 }
-let sellPro=false, buyPro=false, proInfo={enabled:false,symbols:[],mins:{}};
+let sellPro=false, buyPro=false, proInfo={enabled:false,symbols:[],buy_symbols:[],mins:{}};
 function setProMode(side,on){
   if (side==='sell'){ sellPro=on; $('sellModeNormal').classList.toggle('on',!on);
     $('sellModePro').classList.toggle('on',on); $('quoteBox').innerHTML='';
@@ -618,21 +618,40 @@ function renderSellOptions(){
   updateSellIcon();
 }
 function renderBuyOptions(){
+  // Stock 0 stays hidden. Stock above 0 but below the minimum
+  // required amount (token min in Normal, Pro min in Pro) shows
+  // disabled, labelled Low liquidity, instead of selectable.
   const list = buyAssets.filter(t=>t.in_stock
     && (!buyPro || (proInfo.symbols||[]).includes(t.symbol)));
   const cur = $('buySymbol').value;
+  const opt = t=>{
+    const need = buyPro ? ((proInfo.mins||{})[t.symbol] || 0)
+                        : (t.min_amount || 0);
+    const low = need > 0 && t.liquidity < need;
+    return low
+      ? `<option value="" disabled>${esc(t.symbol)} — ${esc(t.name)} · stock ${t.liquidity}${buyPro?proMinLabel(t.symbol):''} · Low liquidity</option>`
+      : `<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.name)} · stock ${t.liquidity}${buyPro?proMinLabel(t.symbol):''}</option>`;
+  };
   $('buySymbol').innerHTML = list.length
-    ? list.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.name)} · stock ${t.liquidity}${buyPro?proMinLabel(t.symbol):''}</option>`).join('')
+    ? list.map(opt).join('')
     : (buyPro ? '<option value="">⭐ No Pro assets in stock right now</option>'
               : '<option value="">🔜 No stock right now</option>');
-  if (list.some(t=>t.symbol===cur)) $('buySymbol').value = cur;
+  const selectable = list.filter(t=>{
+    const need = buyPro ? ((proInfo.mins||{})[t.symbol] || 0)
+                        : (t.min_amount || 0);
+    return !(need > 0 && t.liquidity < need);
+  });
+  if (selectable.some(t=>t.symbol===cur)) $('buySymbol').value = cur;
   updateBuyIcon();
 }
 function applyProUI(){
-  const en = !!(proInfo && proInfo.enabled && (proInfo.symbols||[]).length);
-  ['sellProToggle','buyProToggle'].forEach(id=>{ if ($(id)) $(id).style.display = en?'':'none'; });
-  if (!en && sellPro){ sellPro=false; $('sellModeNormal').classList.add('on'); $('sellModePro').classList.remove('on'); }
-  if (!en && buyPro){ buyPro=false; $('buyModeNormal').classList.add('on'); $('buyModePro').classList.remove('on'); }
+  const sellEn = !!(proInfo && proInfo.enabled && (proInfo.symbols||[]).length);
+  const buyEn = !!(proInfo && proInfo.enabled
+    && (proInfo.symbols || []).length);
+  if ($('sellProToggle')) $('sellProToggle').style.display = sellEn?'':'none';
+  if ($('buyProToggle')) $('buyProToggle').style.display = buyEn?'':'none';
+  if (!sellEn && sellPro){ sellPro=false; $('sellModeNormal').classList.add('on'); $('sellModePro').classList.remove('on'); }
+  if (!buyEn && buyPro){ buyPro=false; $('buyModeNormal').classList.add('on'); $('buyModePro').classList.remove('on'); }
   const note = '⭐ Pro Mode: bulk price on selected assets only — minimum amount per asset shown in the list.';
   if ($('sellProNote')) $('sellProNote').textContent = sellPro ? note : '';
   if ($('buyProNote')) $('buyProNote').textContent = buyPro ? note : '';
