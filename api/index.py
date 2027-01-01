@@ -269,6 +269,7 @@ def ensure_schema():
         "ALTER TABLE tokens ADD COLUMN pro_buy_price REAL DEFAULT 0",
         "ALTER TABLE tokens ADD COLUMN pro_sell_price REAL DEFAULT 0",
         "ALTER TABLE tokens ADD COLUMN pro_currency TEXT DEFAULT ''",
+        "ALTER TABLE tokens ADD COLUMN buy_spread_pct REAL",
         "CREATE TABLE IF NOT EXISTS rate_history("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, price_usd REAL,"
         "created_at INTEGER)",
@@ -1833,11 +1834,79 @@ def price_display(tok):
 
 
 # ---------------- buy-from-desk (sell side, mirrors bot.py) ----------------
-def buy_spread_pct():
+def buy_spread_pct(tok=None):
+    """Sell spread % for an unlisted token: Admin's per-token spread
+    (tokens.buy_spread_pct, set via the synced Spread/KSh/$ editor)
+    when set, else the global default spread setting."""
+    if tok is not None:
+        try:
+            v = _tok(tok, "buy_spread_pct")
+            if v is not None and str(v) != "":
+                return float(v)
+        except Exception:
+            pass
     try:
         return float(setting("buy_spread_pct", "25"))
     except Exception:
         return 25.0
+
+
+def _desk_buy_unit_usd(tok):
+    """Desk BUY price (USD/unit) for an unlisted token, no network:
+    stored KSh/USD price, or tracked tokens from the cached/fallback
+    DEX price x kes_per_usd. None when no base price is set."""
+    sym = tracked_symbol(tok)
+    if sym in DEX_TRACKED:
+        m = _cached_market_usd(tok) or DEX_TRACKED[sym]["fallback"]
+        return m * kes_per_usd(tok) / USD_KES if m else None
+    pricing = _tok(tok, "pricing") or "usd"
+    if pricing == "kes":
+        v = float(_tok(tok, "price_kes", 0) or 0)
+        return v / USD_KES if v > 0 else None
+    if pricing == "usd":
+        v = float(_tok(tok, "price_usd", 0) or 0)
+        return v if v > 0 else None
+    return None
+
+
+def buy_pricing_row(tok):
+    """Admin editor row: base buy price + the three synced sell values
+    (spread %, sell KSh, sell $). $1 = USD_KES (desk conversion)."""
+    base_usd = _desk_buy_unit_usd(tok)
+    spread = buy_spread_pct(tok)
+    sell_usd = base_usd * (1 + spread / 100.0) if base_usd else None
+    return {"symbol": tok["symbol"], "name": _tok(tok, "name") or tok["symbol"],
+            "buy_price_usd": base_usd,
+            "buy_price_kes": base_usd * USD_KES if base_usd else None,
+            "spread_pct": spread,
+            "custom_spread": _tok(tok, "buy_spread_pct") is not None,
+            "sell_price_usd": sell_usd,
+            "sell_price_kes": sell_usd * USD_KES if sell_usd else None,
+            "tracked": tracked_symbol(tok) in DEX_TRACKED}
+
+
+def buy_pricing_admin(tokens=None):
+    if tokens is None:
+        try:
+            tokens = all_tokens()
+        except Exception:
+            tokens = []
+    return {"usd_kes": USD_KES, "global_spread_pct": buy_spread_pct(),
+            "tokens": [buy_pricing_row(t) for t in tokens
+                       if sell_pricing_kind(t) == "unlisted"]}
+
+
+def spread_from_sell_price(tok, sell_kes=None, sell_usd=None):
+    """Spread % implied by an Admin-typed sell price (KSh or $)."""
+    base_usd = _desk_buy_unit_usd(tok)
+    if not base_usd:
+        raise ValueError(f"Set {_tok(tok, 'symbol', 'the token')} buy price "
+                         "first, then its sell price.")
+    if sell_usd is None:
+        sell_usd = float(sell_kes) / USD_KES
+    if float(sell_usd) <= 0:
+        raise ValueError("Sell price must be above 0.")
+    return (float(sell_usd) / base_usd - 1) * 100.0
 
 
 def _trim_num(v, dp=4):
@@ -2158,7 +2227,7 @@ def buy_unit_price_usd(tok):
     q = quote(tok, max(float(_tok(tok, "min_amount", 0) or 0), 1))
     if q is None:
         return None
-    return q["price_usd"] * (1 + buy_spread_pct() / 100.0)
+    return q["price_usd"] * (1 + buy_spread_pct(tok) / 100.0)
 
 
 def buy_price_display(tok):
@@ -2918,6 +2987,7 @@ class handler(BaseHTTPRequestHandler):
                                         next(iter(ADMIN_IDS), 0)),
                 "buy_liquidity": liquidity,
                 "buy_spread_pct": safe("buy_spread_pct", buy_spread_pct, 25),
+                "buy_pricing": safe("buy_pricing", lambda: buy_pricing_admin(token_rows), {}),
                 "pro_settings": safe("pro_settings", lambda: pro_settings(token_rows), {}),
                 "advertise": safe("advertise", lambda: advertise_state(
                     (stats or {}).get("users")), {}),
@@ -3586,6 +3656,45 @@ class handler(BaseHTTPRequestHandler):
             set_setting("pro_enabled", "1" if data.get("enabled") else "0")
             return self._json({"ok": True, "pro_settings": pro_settings()})
         if path == "/api/admin/buy-spread":
+            sym = str(data.get("symbol") or "").strip().upper()
+            if sym:
+                # Per-token synced editor: Admin typed ONE of spread % /
+                # sell price KSh / sell price $; store the implied
+                # per-token spread so quotes stay consistent everywhere.
+                ensure_schema()
+                tok = get_token(sym)
+                if not tok:
+                    raise ValueError(f"Unknown token {sym}.")
+                if sell_pricing_kind(tok) != "unlisted":
+                    raise ValueError(f"{sym} is not an unlisted token — its "
+                                     "sell price follows its market/FX rule.")
+                if data.get("reset"):
+                    db.execute("UPDATE tokens SET buy_spread_pct=NULL "
+                               "WHERE symbol=?", (sym,))
+                    return self._json({"ok": True,
+                                       "row": buy_pricing_row(get_token(sym))})
+                try:
+                    if data.get("sell_price_kes") not in (None, ""):
+                        pct = spread_from_sell_price(
+                            tok, sell_kes=float(data["sell_price_kes"]))
+                    elif data.get("sell_price_usd") not in (None, ""):
+                        pct = spread_from_sell_price(
+                            tok, sell_usd=float(data["sell_price_usd"]))
+                    else:
+                        pct = float(data.get("spread_pct"))
+                except (TypeError, ValueError) as e:
+                    raise ValueError(str(e) if "buy price" in str(e)
+                                     or "Sell price" in str(e) else
+                                     "Enter a number: spread %, sell price "
+                                     "KSh, or sell price $.")
+                if not (0 <= pct <= 200):
+                    raise ValueError("That sell price is more than 200% above "
+                                     "your buy price (or below it). Check the "
+                                     "number, or change the buy price first.")
+                db.execute("UPDATE tokens SET buy_spread_pct=? WHERE symbol=?",
+                           (round(pct, 6), sym))
+                return self._json({"ok": True,
+                                   "row": buy_pricing_row(get_token(sym))})
             try:
                 pct = float(data.get("spread_pct"))
             except (TypeError, ValueError):
@@ -3593,7 +3702,8 @@ class handler(BaseHTTPRequestHandler):
             if not (0 <= pct <= 200):
                 raise ValueError("Spread must be 0–200%.")
             set_setting("buy_spread_pct", pct)
-            return self._json({"ok": True, "buy_spread_pct": buy_spread_pct()})
+            return self._json({"ok": True, "buy_spread_pct": buy_spread_pct(),
+                               "buy_pricing": buy_pricing_admin()})
         if path == "/api/admin/buy-liquidity":
             sym = str(data.get("symbol", "")).upper()
             if not get_token(sym):
