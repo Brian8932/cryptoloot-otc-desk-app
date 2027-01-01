@@ -50,6 +50,7 @@ TERMS = """📜 CryptoLoot OTC Desk — Terms
 
 1. Dealer desk. You can sell assets to the desk, and buy in-stock assets from the desk. The desk holds no user balances.
 1b. 🛒 Buy from Desk: the sell price is shown in your quote after you enter an amount, before you order. Desk prices may differ from market prices. The quote shown before you confirm is the final price you receive or pay for that order. Only assets with stock available can be bought; out-of-stock assets show Coming soon / out of stock. Stock is reserved when your buy order is created and the price locks for 30 minutes. Pay only to the payment details shown for your order (M-Pesa, USDT BSC (BEP20) address, or another listed method), submit proof, and Admin verifies receipt in his own account before sending the asset to the wallet/UID/address you submitted — sending is manual, within 1 minute to 6 hours after verification during desk hours. Wrong receiving details you submitted are your responsibility and crypto sends cannot be reversed. If payment is not verified, the order is rejected and the stock is released; if you already paid and Admin cannot deliver, you are refunded to the rail you paid on.
+1c. ⭐ Pro Mode: bulk trades in the Mini App (Sell/Buy pages, Normal | Pro toggle) get a better price from the minimum trade value shown in the app. Below that minimum Pro quotes are blocked — use Normal mode. The quote shown before you confirm is final; Admin may change or switch off Pro Mode anytime.
 2. ⚠️ Crypto is volatile. Prices can move fast and change anytime before your order is created. Some assets (e.g. PI, WLD, SLC, ATOK) move especially fast. Conversion: $1 = KSh __USD_KES__. Your price locks only when your order is created, valid for 30 minutes — after that, get a fresh quote.
 3. Send only to the address/UID the bot/app gives you for that order, on the exact network shown, and include your order reference wherever a memo/note field exists. Crypto sends cannot be reversed. Wrong address, wrong network or wrong UID = lost funds the desk cannot recover. Double-check every character before sending.
 4. Proof required (screenshot and/or tx hash / sender username). Proof alone is not payment — the desk verifies receipt in its own account before paying.
@@ -261,6 +262,13 @@ def ensure_schema():
         "ALTER TABLE users ADD COLUMN device_whitelisted INTEGER DEFAULT 0",
         "ALTER TABLE users ADD COLUMN device_seen_at INTEGER DEFAULT 0",
         "ALTER TABLE referral_credits ADD COLUMN reason TEXT DEFAULT ''",
+        "ALTER TABLE tokens ADD COLUMN kes_per_usd REAL DEFAULT 0",
+        "ALTER TABLE orders ADD COLUMN pro INTEGER DEFAULT 0",
+        "CREATE TABLE IF NOT EXISTS rate_history("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, price_usd REAL,"
+        "created_at INTEGER)",
+        "CREATE INDEX IF NOT EXISTS idx_rate_history "
+        "ON rate_history(symbol, created_at)",
         "ALTER TABLE app_nonces ADD COLUMN device_hash TEXT DEFAULT ''",
         "ALTER TABLE app_nonces ADD COLUMN fingerprint_hash TEXT DEFAULT ''",
         "CREATE TABLE IF NOT EXISTS device_reward_claims("
@@ -1300,6 +1308,226 @@ def slc_market_price_usd():
     return hit[1] if hit else SLC_FALLBACK_USD
 
 
+
+def _db_rows(sql, args=()):
+    return q(sql, args)
+
+
+def _db_exec(sql, args=()):
+    db.execute(sql, args)
+
+
+# ---------------- tracked tokens (SLC MEXC + ATOK DEX) ----------------
+# Payout = amount x live USD price x kes_per_usd (KSh paid per $1 worth).
+# SLC default KSh105, ATOK default KSh100; Admin can change per token
+# (tokens.kes_per_usd, 0 = default). ATOK = Atok on BSC
+# 0x900650c66c8d317df5cacc2ea0d2f39549ba8632, price via DexScreener
+# public API (highest-liquidity BSC pair; liquidity is thin ~$300, so
+# sanity bounds + last-known fallback guard the quote).
+ATOK_CONTRACT = "0x900650c66c8d317df5cacc2ea0d2f39549ba8632"
+ATOK_FALLBACK_USD = 0.00032  # last known DEX price if DexScreener down
+TRACKED_KES_PER_USD_DEFAULTS = {"SLC": 105.0, "ATOK": 100.0}
+
+
+def atok_market_price_usd():
+    """Live ATOK/USD from DexScreener, cached 60s, fallback last known."""
+    now = time.time()
+    hit = _price_cache.get("ATOKUSD")
+    if hit and now - hit[0] < 60:
+        return hit[1]
+    try:
+        req = urllib.request.Request(
+            "https://api.dexscreener.com/latest/dex/tokens/" + ATOK_CONTRACT,
+            headers={"User-Agent": "CLOTD/1.0"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = json.loads(r.read())
+        pairs = [p for p in (data.get("pairs") or [])
+                 if p.get("chainId") == "bsc" and p.get("priceUsd")]
+        if pairs:
+            best = max(pairs, key=lambda p: float(
+                (p.get("liquidity") or {}).get("usd") or 0))
+            price = float(best["priceUsd"])
+            if 0 < price < 0.01:  # sanity: ATOK trades ~$0.0003
+                _price_cache["ATOKUSD"] = (now, price)
+                ch = (best.get("priceChange") or {}).get("h24")
+                if ch is not None:
+                    _change_cache["ATOKUSD"] = (now, float(ch))
+                return price
+    except Exception as e:
+        print("ATOK market price error", e)
+    return hit[1] if hit else ATOK_FALLBACK_USD
+
+
+def tracked_symbol(tok):
+    sym = str(_tok(tok, "symbol", "") or "").upper()
+    return sym if sym in TRACKED_KES_PER_USD_DEFAULTS else None
+
+
+def kes_per_usd(tok):
+    """KSh the desk pays per $1 worth of a tracked token (admin-set)."""
+    try:
+        v = float(_tok(tok, "kes_per_usd", 0) or 0)
+    except Exception:
+        v = 0
+    if v > 0:
+        return v
+    return TRACKED_KES_PER_USD_DEFAULTS.get(tracked_symbol(tok) or "", 0)
+
+
+def tracked_market_usd(tok):
+    sym = tracked_symbol(tok)
+    if sym == "SLC":
+        return slc_market_price_usd()
+    if sym == "ATOK":
+        return atok_market_price_usd()
+    return None
+
+
+def tracked_display(tok, market_usd=None):
+    m = market_usd if market_usd is not None else tracked_market_usd(tok)
+    if not m:
+        return "rate updating"
+    kes = m * kes_per_usd(tok)
+    return f"KSh {kes:.4f} (\u2248{fmt_usd_equiv(kes)}) each"
+
+
+def usd_rate_display(p):
+    """USD-priced rate with KSh equivalent in brackets (reverse of KSh->$)."""
+    return f"{fmt_price(p)} (\u2248KSh {_trim_num(p * USD_KES, 4)}) each"
+
+
+# ---------------- Pro Mode (bulk, better price) ----------------
+# Toggle on Sell/Buy pages. Admin sets enable/min USD value/better %.
+# Sell-to-desk Pro pays bonus % more; Buy-from-desk Pro charges
+# discount % less. Mechanics hidden: user sees final price + min only.
+def pro_settings():
+    def _f(key, default):
+        try:
+            return float(setting(key, str(default)))
+        except Exception:
+            return float(default)
+    return {"enabled": setting("pro_enabled", "1") == "1",
+            "min_usd": max(0.0, _f("pro_min_usd", 50)),
+            "sell_bonus_pct": min(50.0, max(0.0, _f("pro_sell_bonus_pct", 2))),
+            "buy_discount_pct": min(50.0, max(0.0, _f("pro_buy_discount_pct", 2)))}
+
+
+def pro_public():
+    s = pro_settings()
+    return {"enabled": s["enabled"], "min_usd": s["min_usd"]}
+
+
+def apply_pro_quote(qq, direction):
+    """direction 'sell' = user sells to desk, 'buy' = user buys from desk.
+    Raises ValueError below the Pro minimum / when Pro is off."""
+    s = pro_settings()
+    if not s["enabled"]:
+        raise ValueError("Pro Mode is off right now — use Normal mode.")
+    if qq["total_usd"] < s["min_usd"]:
+        raise ValueError(
+            f"⭐ Pro Mode is for bulk trades from ${s['min_usd']:g} — "
+            f"this trade is ${qq['total_usd']:,.2f}. Increase the amount "
+            "or switch to Normal mode.")
+    pct = s["sell_bonus_pct"] if direction == "sell" else -s["buy_discount_pct"]
+    factor = 1 + pct / 100.0
+    out = dict(qq)
+    out["price_usd"] = qq["price_usd"] * factor
+    out["total_usd"] = qq["total_usd"] * factor
+    out["total_kes"] = qq["total_kes"] * factor
+    if str(qq.get("display", "")).endswith("per $1"):
+        out["display"] = f"KSh {_trim_num(out['price_usd'] * USD_KES, 2)} per $1"
+    else:
+        out["display"] = (f"KSh {_trim_num(out['price_usd'] * USD_KES, 4)} "
+                          f"(\u2248{fmt_price(out['price_usd'])}) each")
+    out["pro"] = True
+    return out
+
+
+# ---------------- 24h % from buy-rate history ----------------
+# Non-market tokens: % change of the desk buy rate vs ~24h ago, from
+# rate_history snapshots (on rate change + throttled rates-board reads).
+# PI/WLD/SLC keep live market %; exchange assets show none; zero stock
+# shows 0% (Admin rule 2027-01-01).
+def _hist_rows():
+    try:
+        return _db_rows("SELECT symbol,price_usd,created_at FROM rate_history "
+                        "WHERE created_at>=? ORDER BY created_at",
+                        (int(time.time()) - 30 * 86400,))
+    except Exception:
+        return []
+
+
+def _hist_map(rows=None):
+    m = {}
+    for r in (rows if rows is not None else _hist_rows()):
+        m.setdefault(r["symbol"], []).append(
+            (int(r["created_at"]), float(r["price_usd"] or 0)))
+    return m
+
+
+def record_rate_snapshot(symbol, price_usd, force=False):
+    if not symbol or not price_usd or price_usd <= 0:
+        return
+    try:
+        now = int(time.time())
+        rows = _db_rows("SELECT price_usd,created_at FROM rate_history "
+                        "WHERE symbol=? ORDER BY created_at DESC LIMIT 1",
+                        (symbol,))
+        if rows and not force:
+            last_t, last_p = int(rows[0]["created_at"]), float(rows[0]["price_usd"] or 0)
+            changed = last_p > 0 and abs(price_usd - last_p) / last_p > 0.001
+            if now - last_t < 6 * 3600 and not changed:
+                return
+            if changed and now - last_t < 60:
+                return
+        _db_exec("INSERT INTO rate_history(symbol,price_usd,created_at) "
+                 "VALUES(?,?,?)", (symbol, float(price_usd), now))
+    except Exception:
+        pass  # history must never break rates/quotes
+
+
+def snapshot_rates(toks):
+    for t in toks:
+        try:
+            if token_is_soon(t) or token_type(t) == "exchange" \
+                    or t["symbol"] in ("PI", "WLD", "SLC"):
+                continue  # live market % instead of history
+            record_rate_snapshot(t["symbol"], token_price(t))
+        except Exception:
+            pass
+
+
+def change_24h(tok, stock=None, hist=None):
+    """24h % for Rates: market % for PI/WLD/SLC, buy-rate history for
+    the rest, None for exchange/coming-soon, 0.0 when out of stock."""
+    try:
+        if token_is_soon(tok) or token_type(tok) == "exchange":
+            return None
+        if stock is not None and stock <= 0:
+            return 0.0
+        sym = str(_tok(tok, "symbol", "") or "").upper()
+        if sym in ("PI", "WLD", "SLC"):
+            return market_change_24h(tok)
+        cur = token_price(tok)
+        if not cur:
+            return 0.0
+        pts = (hist if hist is not None else _hist_map()).get(sym) or []
+        if not pts:
+            return 0.0
+        cutoff = time.time() - 86400
+        base = None
+        for ts, p in pts:
+            if ts <= cutoff:
+                base = p
+        if base is None:
+            base = pts[0][1]  # history younger than 24h: since first snap
+        if not base or base <= 0:
+            return 0.0
+        return round((cur - base) / base * 100.0, 2)
+    except Exception:
+        return 0.0
+
+
 def fmt_usd_equiv(kes):
     """USD equivalent of a KSh rate at USD_KES, tidy decimals."""
     usd = kes / USD_KES
@@ -1314,9 +1542,7 @@ def kes_rate_display(kes):
     return f"KSh {kes:g} (\u2248{fmt_usd_equiv(kes)}) each"
 
 def slc_display(market_usd=None):
-    m = market_usd if market_usd is not None else slc_market_price_usd()
-    kes = m * SLC_KES_PER_USD
-    return f"KSh {kes:.4f} (\u2248{fmt_usd_equiv(kes)}) each"
+    return tracked_display({"symbol": "SLC"}, market_usd)
 
 
 # Market-token discount: % of market OR flat KSh off the market KSh price
@@ -1383,14 +1609,15 @@ def _market_sell_usd(tok, market_usd):
 def _cached_market_usd(tok):
     """Last fetched market USD (no network) or None; for effective %."""
     sym = str(_tok(tok, "symbol", "") or "").upper()
-    key = "SLCUSDT" if sym == "SLC" else _tok(tok, "market_id")
+    key = {"SLC": "SLCUSDT", "ATOK": "ATOKUSD"}.get(sym) or _tok(tok, "market_id")
     hit = _price_cache.get(key) if key else None
     return hit[1] if hit and time.time() - hit[0] < 300 else None
 
 
 def token_price(tok):
-    if tok.get("symbol") == "SLC":
-        return slc_market_price_usd() * SLC_KES_PER_USD / USD_KES
+    if tracked_symbol(tok):
+        m = tracked_market_usd(tok)
+        return m * kes_per_usd(tok) / USD_KES if m else None
     pricing = tok.get("pricing") or "usd"
     if pricing == "market" and tok.get("market_id"):
         m = market_price_usd(tok["market_id"])
@@ -1402,7 +1629,7 @@ def token_price(tok):
     return tok.get("price_usd") or None
 
 
-def quote(tok, amount):
+def _quote_impl(tok, amount, pro=False):
     pricing = tok.get("pricing") or "usd"
     if pricing == "tiered_kes":
         try:
@@ -1418,12 +1645,15 @@ def quote(tok, amount):
         total_kes = amount * rate
         return {"price_usd": rate / USD_KES, "total_usd": total_kes / USD_KES,
                 "total_kes": total_kes, "display": f"KSh {rate:g} per $1"}
-    if tok.get("symbol") == "SLC":
-        m = slc_market_price_usd()
-        total_kes = amount * m * SLC_KES_PER_USD
-        return {"price_usd": m * SLC_KES_PER_USD / USD_KES,
-                "total_usd": total_kes / USD_KES, "total_kes": total_kes,
-                "display": slc_display(m)}
+    if tracked_symbol(tok):
+        m = tracked_market_usd(tok)
+        if not m:
+            return None
+        total_kes = amount * m * kes_per_usd(tok)
+        qq = {"price_usd": m * kes_per_usd(tok) / USD_KES,
+              "total_usd": total_kes / USD_KES, "total_kes": total_kes,
+              "display": tracked_display(tok, m)}
+        return apply_pro_quote(qq, "sell") if pro else qq
     if pricing == "kes":
         if not tok.get("price_kes"):
             return None
@@ -1444,7 +1674,15 @@ def quote(tok, amount):
         return None
     total_usd = amount * p
     return {"price_usd": p, "total_usd": total_usd,
-            "total_kes": total_usd * USD_KES, "display": fmt_price(p) + " each"}
+            "total_kes": total_usd * USD_KES, "display": usd_rate_display(p)}
+
+
+
+def quote(tok, amount, pro=False):
+    qq = _quote_impl(tok, amount, pro)
+    if qq is None or not pro or qq.get("pro"):
+        return qq
+    return apply_pro_quote(qq, "sell")
 
 
 def price_display(tok):
@@ -1458,14 +1696,14 @@ def price_display(tok):
             tiers = []
         return " / ".join(f"KSh {rate:g}" + (f" (under ${limit:g})" if limit else "")
                           for limit, rate in tiers) + " per $1"
-    if tok.get("symbol") == "SLC":
-        return slc_display()
+    if tracked_symbol(tok):
+        return tracked_display(tok)
     if pricing == "kes":
         return kes_rate_display(tok["price_kes"]) if tok.get("price_kes") else "rate updating"
     p = token_price(tok)
     if p and pricing == "market":
         return f"KSh {p * USD_KES:,.2f} (\u2248{fmt_price(p)}) each"
-    return fmt_price(p) + " each" if p else "rate updating"
+    return usd_rate_display(p) if p else "rate updating"
 
 
 # ---------------- buy-from-desk (sell side, mirrors bot.py) ----------------
@@ -1492,9 +1730,9 @@ def price_short(tok):
             return (f"KSh {lo:g} per $1" if lo == hi
                     else f"KSh {lo:g}–{hi:g} per $1")
         return "rate updating"
-    if tok.get("symbol") == "SLC":
+    if tracked_symbol(tok):
         m = _cached_market_usd(tok)
-        return slc_display(m) if m else "rate updating"
+        return tracked_display(tok, m) if m else tracked_display(tok)
     if pricing == "market":
         # final price only, from cache (rates price_display warms it;
         # admin overview must never fetch)
@@ -1685,6 +1923,12 @@ def build_token_row(data):
     if ttype == "exchange" and price and currency != "kes":
         raise ValueError("Exchange USDT buy price is KSh per $1 — "
                          "enter it in KSh, e.g. 124.")
+    try:
+        kes_per = float(data.get("kes_per_usd") or 0)
+    except Exception:
+        raise ValueError("KSh per $1 worth must be a number.")
+    if not (0 <= kes_per <= 1000):
+        raise ValueError("KSh per $1 worth must be 0-1000 (0 = default).")
     deposit = str(data.get("deposit_info") or data.get("deposit")
                   or "").strip()[:500]
     if deposit and "<code>" not in deposit:
@@ -1710,7 +1954,7 @@ def build_token_row(data):
            "discount_pct": discount if ttype == "market" and dtype == "pct" else 0,
            "discount_kes": discount if ttype == "market" and dtype == "kes" else 0,
            "discount_type": dtype if ttype == "market" else "",
-           "min_amount": min_amount, "max_amount": 0,
+           "min_amount": min_amount, "max_amount": 0, "kes_per_usd": kes_per,
            "deposit_info": deposit,
            "referral_eligible": 0 if ttype in ("exchange", "stable") else 1,
            "active": 1}
@@ -1801,22 +2045,24 @@ def buy_price_display(tok):
     return f"KSh {_trim_num(unit * USD_KES)} (\u2248{fmt_usd_equiv(unit * USD_KES)}) each"
 
 
-def buy_quote(tok, amount):
+def buy_quote(tok, amount, pro=False):
     kind = sell_pricing_kind(tok)
     if kind == "fx":
         fx = fx_usd_kes()
-        return {"price_usd": 1.0, "total_usd": float(amount),
-                "total_kes": float(amount) * fx,
-                "display": buy_price_display(tok),
-                "pricing_kind": kind, "fx_usd_kes": fx}
+        qq = {"price_usd": 1.0, "total_usd": float(amount),
+              "total_kes": float(amount) * fx,
+              "display": buy_price_display(tok),
+              "pricing_kind": kind, "fx_usd_kes": fx}
+        return apply_pro_quote(qq, "buy") if pro else qq
     unit = buy_unit_price_usd(tok)
     if unit is None:
         return None
     total_usd = float(amount) * unit
-    return {"price_usd": unit, "total_usd": total_usd,
-            "total_kes": total_usd * USD_KES,
-            "display": buy_price_display(tok),
-            "pricing_kind": kind}
+    qq = {"price_usd": unit, "total_usd": total_usd,
+          "total_kes": total_usd * USD_KES,
+          "display": buy_price_display(tok),
+          "pricing_kind": kind}
+    return apply_pro_quote(qq, "buy") if pro else qq
 
 
 def buy_liquidity_map():
@@ -1922,13 +2168,14 @@ def create_token(data):
                "discount_pct,discount_kes,discount_type,min_amount,"
                "max_amount,deposit_info,"
                "referral_eligible,active,sort,pricing,price_kes,tiers,"
-               "token_type,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               "token_type,status,kes_per_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (row["symbol"], row["name"], row["category"], row["price_usd"],
                 row["market_id"], row["discount_pct"], row["discount_kes"],
                 row["discount_type"], row["min_amount"],
                 row["max_amount"], row["deposit_info"],
                 row["referral_eligible"], row["active"], sort, row["pricing"],
-                row["price_kes"], row["tiers"], row["token_type"], row["status"]))
+                row["price_kes"], row["tiers"], row["token_type"], row["status"],
+                row.get("kes_per_usd", 0)))
     db.execute("INSERT OR IGNORE INTO buy_liquidity(symbol,cap_amount,"
                "buy_price_usd,updated_at) VALUES(?,0,0,?)",
                (row["symbol"], int(time.time())))
@@ -1992,11 +2239,12 @@ def update_token(data):
               "deposit": cur["deposit_info"] or "",
               "market_id": _tok(cur, "market_id") or "",
               "discount_type": _discount_spec(cur)[0],
-              "discount_value": _discount_spec(cur)[1]}
+              "discount_value": _discount_spec(cur)[1],
+              "kes_per_usd": _tok(cur, "kes_per_usd", 0) or 0}
     for k in ("name", "token_type", "type", "status", "price", "price_kes",
               "price_usd", "currency", "min_amount", "min", "deposit",
               "deposit_info", "market_id", "discount_pct",
-              "discount_type", "discount_value", "discount_kes"):
+              "discount_type", "discount_value", "discount_kes", "kes_per_usd"):
         if data.get(k) is not None:
             merged[k] = data[k]
     # Editing a tiered exchange rate via flat price replaces tiers (same as
@@ -2016,13 +2264,17 @@ def update_token(data):
                "discount_pct=?,discount_kes=?,discount_type=?,"
                "min_amount=?,deposit_info=?,"
                "referral_eligible=?,active=?,pricing=?,price_kes=?,tiers=?,"
-               "token_type=?,status=? WHERE symbol=?",
+               "token_type=?,status=?,kes_per_usd=? WHERE symbol=?",
                (row["name"], row["category"], row["price_usd"],
                 row["market_id"], row["discount_pct"], row["discount_kes"],
                 row["discount_type"], row["min_amount"],
                 row["deposit_info"], row["referral_eligible"], active,
                 row["pricing"], row["price_kes"], row["tiers"],
-                row["token_type"], row["status"], symbol))
+                row["token_type"], row["status"], row.get("kes_per_usd", 0),
+                symbol))
+    _snap = get_token(symbol)
+    if _snap:
+        record_rate_snapshot(symbol, token_price(_snap), force=True)
     db.execute("INSERT OR IGNORE INTO buy_liquidity(symbol,cap_amount,"
                "buy_price_usd,updated_at) VALUES(?,0,0,?)",
                (symbol, int(time.time())))
@@ -2034,14 +2286,14 @@ def _price_display_light(t):
     """price_display without any network fetch (admin overview)."""
     if token_is_soon(t):
         return "🔜 Coming soon"
-    if t.get("symbol") == "SLC":
-        return f"KSh {SLC_KES_PER_USD:g} per $1 worth (live market)"
+    if tracked_symbol(t):
+        return f"KSh {kes_per_usd(t):g} per $1 worth (live market)"
     if (t.get("pricing") or "usd") == "market":
         return f"{_discount_label(t)} (live)"
     return price_display(t)  # kes/tiered/usd: stored values only, no fetch
 
 
-def token_public(t, liq=None, counts=None, light=False, admin=False):
+def token_public(t, liq=None, counts=None, light=False, admin=False, hist=None):
     stock = (liq if liq is not None else buy_liquidity_map()).get(t["symbol"], 0)
     return {"symbol": t["symbol"], "name": t["name"], "category": t["category"],
             "token_type": token_type(t), "status": token_status(t),
@@ -2051,7 +2303,8 @@ def token_public(t, liq=None, counts=None, light=False, admin=False):
             "price_usd": _tok(t, "price_usd", 0), "market_id": _tok(t, "market_id"),
             "price_display": _price_display_light(t) if light else price_display(t),
             "price_short": price_short(t),
-            **({"discount_type": _discount_spec(t)[0],
+            **({"kes_per_usd": kes_per_usd(t),
+                "discount_type": _discount_spec(t)[0],
                 "discount_value": _discount_spec(t)[1],
                 "discount_pct": _discount_spec(t)[1]
                     if _discount_spec(t)[0] == "pct" else None,
@@ -2062,7 +2315,7 @@ def token_public(t, liq=None, counts=None, light=False, admin=False):
                     if _effective_discount_pct(t, _cached_market_usd(t))
                     is not None else None)} if (admin or light) else {}),
             "liquidity": stock, "in_stock": stock > 0 and token_is_live(t),
-            "change_24h_pct": None if light else market_change_24h(t),
+            "change_24h_pct": None if light else change_24h(t, stock, hist),
             "completed_orders": (counts or {}).get(t["symbol"], 0),
             "min_amount": t["min_amount"],
             "max_amount": t["max_amount"],
@@ -2232,7 +2485,7 @@ def claim_red_packet(user_id, code):
 
 ADMIN_ORDER_COLS = ("id,user_id,symbol,amount,price_usd,total_usd,total_kes,"
                     "payout_method,payout_detail,proof,status,created_at,"
-                    "decided_at,direction,"
+                    "decided_at,direction,pro,"
                     "(proof_image_b64<>'') AS has_proof_image")
 
 
@@ -2369,12 +2622,18 @@ class handler(BaseHTTPRequestHandler):
                 "balance_usd": wallet_balance(uid), "bot_username": BOT_USERNAME,
                 "trust": trust_profile(uid)})
         if path == "/api/rates":
+            ensure_schema()
             _toks, _c = rates_tokens_sorted()
+            snapshot_rates(_toks)
+            _hist = _hist_map()
+            _liq = buy_liquidity_map()
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
-                               "tokens": [token_public(t, buy_liquidity_map(), _c)
+                               "pro": pro_public(),
+                               "tokens": [token_public(t, _liq, _c, hist=_hist)
                                           for t in _toks]})
         if path == "/api/buy":
             return self._json({"desk_open": desk_open(), "usd_kes": USD_KES,
+                               "pro": pro_public(),
                                "assets": buy_assets_public()})
         if path == "/api/orders":
             return self._json({"orders": q(
@@ -2461,7 +2720,7 @@ class handler(BaseHTTPRequestHandler):
 
         ocols = ("id,user_id,symbol,amount,price_usd,total_usd,total_kes,"
                  "payout_method,payout_detail,proof,status,created_at,"
-                 "decided_at,direction,(proof_image_b64<>'') AS has_proof_image")
+                 "decided_at,direction,pro,(proof_image_b64<>'') AS has_proof_image")
         batch = safe("core", lambda: q_many([
             (f"SELECT {ocols} FROM orders WHERE status='pending_review' "
              "ORDER BY created_at", ()),
@@ -2516,6 +2775,7 @@ class handler(BaseHTTPRequestHandler):
                                         next(iter(ADMIN_IDS), 0)),
                 "buy_liquidity": liquidity,
                 "buy_spread_pct": safe("buy_spread_pct", buy_spread_pct, 25),
+                "pro_settings": safe("pro_settings", pro_settings, {}),
                 "advertise": safe("advertise", lambda: advertise_state(
                     (stats or {}).get("users")), {}),
                 "pending_ads": pending_ads,
@@ -2606,14 +2866,17 @@ class handler(BaseHTTPRequestHandler):
             t, amount, qq = self._validated_quote(data)
             oid = "CL-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
             db.execute("INSERT INTO orders(id,user_id,symbol,amount,price_usd,total_usd,total_kes,"
-                       "payout_method,payout_detail,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       "payout_method,payout_detail,status,created_at,pro) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                        (oid, uid, t["symbol"], amount, qq["price_usd"], qq["total_usd"],
-                        qq["total_kes"], method, detail, "awaiting_deposit", int(time.time())))
+                        qq["total_kes"], method, detail, "awaiting_deposit", int(time.time()),
+                        1 if qq.get("pro") else 0))
             queue("order_notify", {"order_id": oid, "amount": amount, "symbol": t["symbol"],
                                    "total_kes": qq["total_kes"], "total_usd": qq["total_usd"],
                                    "user_id": uid, "username": user["username"],
-                                   "payout_method": method, "payout_detail": detail})
+                                   "payout_method": method, "payout_detail": detail,
+                                   "pro": bool(qq.get("pro"))})
             return self._json({"order_id": oid, "total_usd": qq["total_usd"],
+                               "pro": bool(qq.get("pro")),
                                "total_kes": qq["total_kes"], "display": qq["display"],
                                "amount": amount, "symbol": t["symbol"],
                                "deposit_info": token_public(t)["deposit_info"],
@@ -2634,7 +2897,7 @@ class handler(BaseHTTPRequestHandler):
                 raise ValueError(f"{t['symbol']} is out of stock right now.")
             if amount > stock:
                 raise ValueError(f"Only {stock:g} {t['symbol']} in stock right now.")
-            qq = buy_quote(t, amount)
+            qq = buy_quote(t, amount, pro=bool(data.get("pro")))
             if qq is None:
                 raise ValueError("Rate updating — try again shortly.")
             if path == "/api/buy/quote":
@@ -2655,11 +2918,11 @@ class handler(BaseHTTPRequestHandler):
             oid = "CL-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
             try:
                 db.execute("INSERT INTO orders(id,user_id,symbol,amount,price_usd,total_usd,total_kes,"
-                           "payout_method,payout_detail,status,created_at,direction,liquidity_reserved)"
-                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                           "payout_method,payout_detail,status,created_at,direction,liquidity_reserved,pro)"
+                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
                            (oid, uid, t["symbol"], amount, qq["price_usd"], qq["total_usd"],
                             qq["total_kes"], method, detail, "awaiting_deposit",
-                            int(time.time()), "buy"))
+                            int(time.time()), "buy", 1 if qq.get("pro") else 0))
             except Exception:
                 db.execute("UPDATE buy_liquidity SET cap_amount=cap_amount+? WHERE symbol=?",
                            (amount, t["symbol"]))
@@ -2675,8 +2938,10 @@ class handler(BaseHTTPRequestHandler):
                                        "total_kes": qq["total_kes"],
                                        "total_usd": qq["total_usd"],
                                        "user_id": uid, "username": user["username"],
-                                       "pay_method": method, "receive_detail": detail})
+                                       "pay_method": method, "receive_detail": detail,
+                                       "pro": bool(qq.get("pro"))})
             return self._json({"order_id": oid, "direction": "buy",
+                               "pro": bool(qq.get("pro")),
                                "total_usd": qq["total_usd"], "total_kes": qq["total_kes"],
                                "display": qq["display"], "amount": amount,
                                "symbol": t["symbol"], "pay_method": method,
@@ -2958,7 +3223,7 @@ class handler(BaseHTTPRequestHandler):
             raise ValueError(f"Minimum is {t['min_amount']:g} {t['symbol']}.")
         if t["max_amount"] and amount > t["max_amount"]:
             raise ValueError(f"Maximum right now is {t['max_amount']:g} {t['symbol']}.")
-        qq = quote(t, amount)
+        qq = quote(t, amount, pro=bool(data.get("pro")))
         if qq is None:
             raise ValueError("Rate updating — try again shortly.")
         return t, amount, qq
@@ -3072,9 +3337,18 @@ class handler(BaseHTTPRequestHandler):
                            " discount_pct=? WHERE symbol=?",
                            (_dt, _dv if _dt == "kes" else 0,
                             _dv if _dt == "pct" else 0, sym))
+            if data.get("kes_per_usd") is not None:
+                _kpu = float(data["kes_per_usd"])
+                if not (0 <= _kpu <= 1000):
+                    raise ValueError("KSh per $1 worth must be 0-1000.")
+                db.execute("UPDATE tokens SET kes_per_usd=? WHERE symbol=?",
+                           (_kpu, sym))
             if data.get("tiers"):
                 db.execute("UPDATE tokens SET tiers=?, pricing='tiered_kes' WHERE symbol=?",
                            (json.dumps(data["tiers"]), sym))
+            _snap = get_token(sym)
+            if _snap:
+                record_rate_snapshot(sym, token_price(_snap), force=True)
             return self._json({"ok": True, "rates": [token_public(t) for t in live_tokens()]})
         if path == "/api/admin/redpackets":
             p = create_red_packet(data.get("pool_usd"), data.get("max_users"),
@@ -3126,6 +3400,20 @@ class handler(BaseHTTPRequestHandler):
                             f"{int(time.time())}-{uid}")
             return self._json({"ok": True, "user_id": target,
                                "trust": trust_profile(target)})
+        if path == "/api/admin/pro-settings":
+            try:
+                min_usd = float(data.get("min_usd"))
+                sell_pct = float(data.get("sell_bonus_pct"))
+                buy_pct = float(data.get("buy_discount_pct"))
+            except (TypeError, ValueError):
+                raise ValueError("Enter Pro minimum $ and both % values.")
+            if min_usd < 0 or not (0 <= sell_pct <= 50) or not (0 <= buy_pct <= 50):
+                raise ValueError("Pro minimum must be >= $0 and % values 0-50.")
+            set_setting("pro_enabled", "1" if data.get("enabled") else "0")
+            set_setting("pro_min_usd", min_usd)
+            set_setting("pro_sell_bonus_pct", sell_pct)
+            set_setting("pro_buy_discount_pct", buy_pct)
+            return self._json({"ok": True, "pro_settings": pro_settings()})
         if path == "/api/admin/buy-spread":
             try:
                 pct = float(data.get("spread_pct"))
