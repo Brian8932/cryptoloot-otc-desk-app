@@ -1488,6 +1488,7 @@ def pro_settings(tokens=None):
         except Exception:
             tokens = []
     return {"enabled": setting("pro_enabled", "1") == "1",
+            "usd_kes": USD_KES,
             "tokens": [pro_token_config(t) for t in tokens]}
 
 
@@ -2089,10 +2090,8 @@ def build_token_row(data):
         raise ValueError("Minimum amount / discount must be numbers.")
     if min_amount < 0:
         raise ValueError("Minimum sell amount cannot be negative.")
-    if dtype == "pct" and not (0 <= discount <= 50):
-        raise ValueError("Market discount must be 0-50%.")
-    if dtype == "kes" and not (0 <= discount <= 10000):
-        raise ValueError("Flat KSh discount must be KSh 0-10,000.")
+    if discount < 0:
+        raise ValueError("Market discount cannot be negative.")
     market_id = str(data.get("market_id") or data.get("market_symbol")
                     or "").strip().lower()[:80]
     if market_id and not _re.fullmatch(r"[a-z0-9][a-z0-9-]*", market_id):
@@ -2122,8 +2121,8 @@ def build_token_row(data):
         kes_per = float(data.get("kes_per_usd") or 0)
     except Exception:
         raise ValueError("KSh per $1 worth must be a number.")
-    if not (0 <= kes_per <= 1000):
-        raise ValueError("KSh per $1 worth must be 0-1000 (0 = default).")
+    if kes_per < 0:
+        raise ValueError("KSh per $1 worth cannot be negative (0 = default).")
     deposit = str(data.get("deposit_info") or data.get("deposit")
                   or "").strip()[:500]
     if deposit and "<code>" not in deposit:
@@ -3553,16 +3552,16 @@ class handler(BaseHTTPRequestHandler):
                 _dv = float(next(data[k] for k in
                                  ("discount_value", "discount_kes",
                                   "discount_pct") if data.get(k) is not None))
-                if _dv < 0 or (_dt == "pct" and _dv > 50):
-                    raise ValueError("Discount must be 0-50% or flat KSh >= 0.")
+                if _dv < 0:
+                    raise ValueError("Discount cannot be negative.")
                 db.execute("UPDATE tokens SET discount_type=?, discount_kes=?,"
                            " discount_pct=? WHERE symbol=?",
                            (_dt, _dv if _dt == "kes" else 0,
                             _dv if _dt == "pct" else 0, sym))
             if data.get("kes_per_usd") is not None:
                 _kpu = float(data["kes_per_usd"])
-                if not (0 <= _kpu <= 1000):
-                    raise ValueError("KSh per $1 worth must be 0-1000.")
+                if _kpu < 0:
+                    raise ValueError("KSh per $1 worth cannot be negative.")
                 db.execute("UPDATE tokens SET kes_per_usd=? WHERE symbol=?",
                            (_kpu, sym))
             if data.get("tiers"):
@@ -3687,10 +3686,8 @@ class handler(BaseHTTPRequestHandler):
                                      or "Sell price" in str(e) else
                                      "Enter a number: spread %, sell price "
                                      "KSh, or sell price $.")
-                if not (0 <= pct <= 200):
-                    raise ValueError("That sell price is more than 200% above "
-                                     "your buy price (or below it). Check the "
-                                     "number, or change the buy price first.")
+                if pct <= -100:
+                    raise ValueError("Sell price must be above 0.")
                 db.execute("UPDATE tokens SET buy_spread_pct=? WHERE symbol=?",
                            (round(pct, 6), sym))
                 return self._json({"ok": True,
@@ -3699,8 +3696,8 @@ class handler(BaseHTTPRequestHandler):
                 pct = float(data.get("spread_pct"))
             except (TypeError, ValueError):
                 raise ValueError("Enter the spread % first.")
-            if not (0 <= pct <= 200):
-                raise ValueError("Spread must be 0–200%.")
+            if pct <= -100:
+                raise ValueError("Spread must be above -100% (sell price above 0).")
             set_setting("buy_spread_pct", pct)
             return self._json({"ok": True, "buy_spread_pct": buy_spread_pct(),
                                "buy_pricing": buy_pricing_admin()})
