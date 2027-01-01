@@ -1002,8 +1002,9 @@ async function loadReferrals(throwOnError){
   $('refBody').innerHTML = `<div class="big">${d.count}</div><div class="muted">people invited</div>
     <p style="margin:12px 0">Earn <b>$${d.bonus_usd.toFixed(3)}</b> per completed OTC/market sell by your invite,
     <b>$${d.bonus_exchange_usd.toFixed(3)}</b> on exchange USDT + Airtm sells.</p>
-    <div class="rate"><span>Earned</span><b>$${d.earned_usd.toFixed(2)}</b></div>
-    <div class="rate"><span>Unpaid</span><b>$${(d.unpaid_usd ?? d.balance_usd).toFixed(2)}</b></div>
+    <div class="rate"><span>Total earned</span><b>$${d.earned_usd.toFixed(2)}</b></div>
+    <div class="rate"><span>In wallet — not withdrawn yet</span><b>$${(d.unpaid_usd ?? d.balance_usd).toFixed(2)}</b></div>
+    <p class="small muted" style="margin:6px 0 0">Credited to your wallet balance. Withdraw from Wallet page (min $2).</p>
     <label>Your invite link</label><div class="mono">${esc(d.link)}</div>
     <button class="btn" style="margin-top:10px" onclick="copyText('${esc(d.link)}','Invite link copied')">Copy invite link</button>`;
   await loadTasks(throwOnError);
