@@ -1366,9 +1366,11 @@ DEX_TRACKED = {
     "ATOK": {"contract": ATOK_CONTRACT, "chain": "bsc",
              "fallback": ATOK_FALLBACK_USD, "max_price": 0.01,
              "cache": "ATOKUSD"},
+    # DexScreener returns pairs:null for CRMS, so GeckoTerminal
+    # (polygon_pos) is the fallback feed that actually has its pool.
     "CRMS": {"contract": CRMS_CONTRACT, "chain": "polygon",
              "fallback": CRMS_FALLBACK_USD, "max_price": 2.0,
-             "cache": "CRMSUSD"},
+             "cache": "CRMSUSD", "gecko_network": "polygon_pos"},
 }
 TRACKED_KES_PER_USD_DEFAULTS = {"SLC": 105.0, "ATOK": 100.0, "CRMS": 100.0}
 
@@ -1402,7 +1404,54 @@ def dex_market_price_usd(sym):
                 return price
     except Exception as e:
         print(sym, "market price error", e)
+    # DexScreener has no pair for some listed tokens (CRMS: pairs null);
+    # fall back to GeckoTerminal pools for the same contract.
+    if cfg.get("gecko_network"):
+        price = _geckoterminal_price_usd(sym, cfg, now)
+        if price is not None:
+            return price
     return hit[1] if hit else cfg["fallback"]
+
+
+def _geckoterminal_price_usd(sym, cfg, now):
+    """GeckoTerminal pools fallback: highest-reserve pool's
+    base_token_price_usd + price_change_percentage.h24, same cache
+    keys and sanity bounds as DexScreener. None if unusable."""
+    try:
+        req = urllib.request.Request(
+            "https://api.geckoterminal.com/api/v2/networks/"
+            + cfg["gecko_network"] + "/tokens/" + cfg["contract"] + "/pools",
+            headers={"User-Agent": "CLOTD/1.0",
+                     "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = json.loads(r.read())
+        pools = []
+        for p in (data.get("data") or []):
+            a = p.get("attributes") or {}
+            try:
+                if 0 < float(a.get("base_token_price_usd") or 0) < cfg["max_price"]:
+                    pools.append(a)
+            except Exception:
+                pass
+        if not pools:
+            return None
+        def _reserve(a):
+            try:
+                return float(a.get("reserve_in_usd") or 0)
+            except Exception:
+                return 0.0
+        best = max(pools, key=_reserve)
+        price = float(best["base_token_price_usd"])
+        if not (0 < price < cfg["max_price"]):
+            return None
+        _price_cache[cfg["cache"]] = (now, price)
+        ch = (best.get("price_change_percentage") or {}).get("h24")
+        if ch is not None:
+            _change_cache[cfg["cache"]] = (now, float(ch))
+        return price
+    except Exception as e:
+        print(sym, "geckoterminal price error", e)
+        return None
 
 
 def atok_market_price_usd():
@@ -1411,7 +1460,8 @@ def atok_market_price_usd():
 
 
 def crms_market_price_usd():
-    """Live CRMS/USD (Polygon) from DexScreener, cached 60s, fallback."""
+    """Live CRMS/USD (Polygon): DexScreener, GeckoTerminal
+    fallback (DexScreener pairs:null), cached 60s, last-known fallback."""
     return dex_market_price_usd("CRMS")
 
 def tracked_symbol(tok):
@@ -2292,7 +2342,8 @@ def buy_assets_public():
 
 def market_change_24h(tok):
     """Real-market 24h % for listed tokens only (PI/WLD via CoinGecko,
-    SLC via MEXC, ATOK/CRMS via DexScreener, any market-type token via its
+    SLC via MEXC, ATOK via DexScreener, CRMS via GeckoTerminal
+    (DexScreener has no CRMS pair), any market-type token via its
     market_id); None for unlisted/exchange/coming-soon. Shown in
     brackets after the desk %; real even when stock is zero."""
     if not is_listed_market(tok):
