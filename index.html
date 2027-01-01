@@ -591,7 +591,7 @@ async function start(){
     if (wantsAdmin()) go('admin');
   }
 }
-let sellPro=false, buyPro=false, proInfo={enabled:true,min_usd:50};
+let sellPro=false, buyPro=false, proInfo={enabled:false,symbols:[],mins:{}};
 function setProMode(side,on){
   if (side==='sell'){ sellPro=on; $('sellModeNormal').classList.toggle('on',!on);
     $('sellModePro').classList.toggle('on',on); $('quoteBox').innerHTML='';
@@ -601,13 +601,38 @@ function setProMode(side,on){
     $('buyPayBox').classList.add('hidden'); }
   applyProUI();
 }
+function proMinLabel(sym){ const m=(proInfo.mins||{})[sym]; return m?` · ⭐ min ${m} ${sym}`:''; }
+function renderSellOptions(){
+  const list = rates.filter(t=>t.status!=='soon' && t.category!=='soon'
+    && (!sellPro || (proInfo.symbols||[]).includes(t.symbol)));
+  const cur = $('sellSymbol').value;
+  $('sellSymbol').innerHTML = list.length
+    ? list.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_short || t.price_display)}${sellPro?proMinLabel(t.symbol):''}</option>`).join('')
+    : '<option value="">⭐ No Pro assets right now</option>';
+  if (list.some(t=>t.symbol===cur)) $('sellSymbol').value = cur;
+  updateSellIcon();
+}
+function renderBuyOptions(){
+  const list = buyAssets.filter(t=>t.in_stock
+    && (!buyPro || (proInfo.symbols||[]).includes(t.symbol)));
+  const cur = $('buySymbol').value;
+  $('buySymbol').innerHTML = list.length
+    ? list.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.name)} · stock ${t.liquidity}${buyPro?proMinLabel(t.symbol):''}</option>`).join('')
+    : (buyPro ? '<option value="">⭐ No Pro assets in stock right now</option>'
+              : '<option value="">🔜 No stock right now</option>');
+  if (list.some(t=>t.symbol===cur)) $('buySymbol').value = cur;
+  updateBuyIcon();
+}
 function applyProUI(){
-  const en = proInfo && proInfo.enabled;
+  const en = !!(proInfo && proInfo.enabled && (proInfo.symbols||[]).length);
   ['sellProToggle','buyProToggle'].forEach(id=>{ if ($(id)) $(id).style.display = en?'':'none'; });
-  if (!en){ if (sellPro) setProMode('sell',false); if (buyPro) setProMode('buy',false); }
-  const note = en ? `⭐ Pro Mode: better price on bulk trades from $${proInfo.min_usd}.` : '';
+  if (!en && sellPro){ sellPro=false; $('sellModeNormal').classList.add('on'); $('sellModePro').classList.remove('on'); }
+  if (!en && buyPro){ buyPro=false; $('buyModeNormal').classList.add('on'); $('buyModePro').classList.remove('on'); }
+  const note = '⭐ Pro Mode: bulk price on selected assets only — minimum amount per asset shown in the list.';
   if ($('sellProNote')) $('sellProNote').textContent = sellPro ? note : '';
   if ($('buyProNote')) $('buyProNote').textContent = buyPro ? note : '';
+  if (typeof rates !== 'undefined' && rates.length) renderSellOptions();
+  if (typeof buyAssets !== 'undefined' && buyAssets.length) renderBuyOptions();
 }
 async function loadRates(){
   const d = await api('/api/rates'); rates = d.tokens;
@@ -623,9 +648,7 @@ async function loadRates(){
      <span class="price">${body}</span></div>`;
   }).join('');
   $('ratesNote').textContent = `Most traded first. Buying from the desk? Your quote in Buy from Desk shows the sell price after you enter an amount. Conversion $1 = KSh ${d.usd_kes}. Payment 1 min – 6 hrs after verification.`;
-  $('sellSymbol').innerHTML = rates.filter(t=>t.status!=='soon' && t.category!=='soon')
-    .map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.price_short || t.price_display)}</option>`).join('');
-  updateSellIcon();
+  renderSellOptions();
 }
 function showSell(){ go('sell'); }
 let buyAssets = [];
@@ -638,11 +661,7 @@ async function loadBuy(){
   const d = await api('/api/buy').catch(e=>({error:e.message}));
   if (d.error) return toast('❌ '+d.error);
   buyAssets = d.assets; if (d.pro) proInfo = d.pro; applyProUI();
-  const inStock = buyAssets.filter(t=>t.in_stock);
-  $('buySymbol').innerHTML = inStock.length
-    ? inStock.map(t=>`<option value="${esc(t.symbol)}">${esc(t.symbol)} — ${esc(t.name)} · stock ${t.liquidity}</option>`).join('')
-    : '<option value="">🔜 No stock right now</option>';
-  updateBuyIcon();
+  renderBuyOptions();
 }
 async function getBuyQuote(){
   try{
@@ -1290,15 +1309,24 @@ async function loadAdmin(){
     <p class="small" id="stockCurrent"></p>
     <div class="row"><input id="liqCap" type="number" placeholder="Stock amount you hold">
       <button class="btn2" onclick="adminLiquidity()">Save stock</button></div>
-    <h3 style="margin-top:14px">⭐ Pro Mode — bulk better price</h3>
-    <p class="small">Toggle on Sell/Buy pages. Pro sell-to-desk pays bonus % more; Pro buy-from-desk charges discount % less. Below the minimum $ value Pro quotes are blocked. Users see only the final price + minimum, never the %.</p>
+    <h3 style="margin-top:14px">⭐ Pro Mode — bulk prices you set</h3>
+    <p class="small">Tick <b>Include in Pro</b> only for tokens you want in Pro Mode. For each, set the minimum amount (in token units, not $), your Pro price <b>we buy at</b> (user sells to desk) and <b>we sell at</b> (user buys from desk), in KSh or USD. Only ticked tokens appear when users switch to ⭐ Pro. Users see only the final price in their quote.</p>
     <label style="display:flex;gap:8px;align-items:center">
       <input type="checkbox" id="proEnabled" style="width:auto" ${(d.pro_settings||{}).enabled?'checked':''}>
       <span>Pro Mode enabled</span></label>
-    <div class="row"><input id="proMin" type="number" step="any" placeholder="Min trade $ value" value="${(d.pro_settings||{}).min_usd ?? 50}">
-      <input id="proSellPct" type="number" step="any" placeholder="Sell bonus %" value="${(d.pro_settings||{}).sell_bonus_pct ?? 2}"></div>
-    <div class="row"><input id="proBuyPct" type="number" step="any" placeholder="Buy discount %" value="${(d.pro_settings||{}).buy_discount_pct ?? 2}">
-      <button class="btn2" onclick="adminProSettings()">Save Pro settings</button></div>
+    <div class="scroll-box" style="margin-top:8px">${((d.pro_settings||{}).tokens||[]).map(t=>`
+      <div class="rate" style="flex-direction:column;align-items:stretch;gap:6px">
+        <label style="display:flex;gap:8px;align-items:center;margin:0">
+          <input type="checkbox" class="proInc" data-sym="${esc(t.symbol)}" style="width:auto" ${t.included?'checked':''}>
+          <span><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span> — Include in Pro</span></label>
+        <div class="row"><input class="proMinAmt" data-sym="${esc(t.symbol)}" type="number" step="any" placeholder="Min amount (${esc(t.symbol)})" value="${t.min_amount||''}">
+          <select class="proCur" data-sym="${esc(t.symbol)}">
+            <option value="kes" ${t.currency==='kes'?'selected':''}>KSh</option>
+            <option value="usd" ${t.currency==='usd'?'selected':''}>USD $</option></select></div>
+        <div class="row"><input class="proBuyP" data-sym="${esc(t.symbol)}" type="number" step="any" placeholder="Pro price we buy at" value="${t.buy_price||''}">
+          <input class="proSellP" data-sym="${esc(t.symbol)}" type="number" step="any" placeholder="Pro price we sell at" value="${t.sell_price||''}"></div>
+      </div>`).join('') || '<p class="muted">No tokens yet.</p>'}</div>
+    <button class="btn2" style="margin-top:8px" onclick="adminProSettings()">Save Pro settings</button>
     <h3 style="margin-top:14px">🤝 Escrow control</h3>
     ${d.escrow ? `<p class="muted">${esc(d.escrow.id)} · ${esc(d.escrow.item)} ·
       price $${Number(d.escrow.amount_usd).toFixed(2)} · fee $${Number(d.escrow.fee_usd).toFixed(2)} ·
@@ -1792,11 +1820,16 @@ async function adminBuySpread(){ try{ const r=await api('/api/admin/buy-spread',
   {spread_pct:parseFloat($('buySpread').value)});
   toast('✅ Buy spread = '+r.buy_spread_pct+'%'); loadAdmin(); loadBuy();
  }catch(e){ toast('❌ '+e.message); } }
-async function adminProSettings(){ try{ const r=await api('/api/admin/pro-settings',
-  {enabled:$('proEnabled').checked, min_usd:parseFloat($('proMin').value),
-   sell_bonus_pct:parseFloat($('proSellPct').value),
-   buy_discount_pct:parseFloat($('proBuyPct').value)});
-  toast('⭐ Pro '+(r.pro_settings.enabled?'ON':'OFF')+' · min $'+r.pro_settings.min_usd);
+async function adminProSettings(){ try{
+  const val=(cls,sym)=>{ const el=document.querySelector('.'+cls+'[data-sym="'+sym+'"]'); return el?el.value:''; };
+  const tokens=[...document.querySelectorAll('.proInc')].map(el=>({symbol:el.dataset.sym,
+    included:el.checked, min_amount:parseFloat(val('proMinAmt',el.dataset.sym))||0,
+    buy_price:parseFloat(val('proBuyP',el.dataset.sym))||0,
+    sell_price:parseFloat(val('proSellP',el.dataset.sym))||0,
+    currency:val('proCur',el.dataset.sym)}));
+  const r=await api('/api/admin/pro-settings',{enabled:$('proEnabled').checked, tokens});
+  const inc=r.pro_settings.tokens.filter(t=>t.included).map(t=>t.symbol);
+  toast('⭐ Pro '+(r.pro_settings.enabled?'ON':'OFF')+(inc.length?' · '+inc.join(', '):' · no tokens included'));
   loadAdmin(); loadRates(); loadBuy();
  }catch(e){ toast('❌ '+e.message); } }
 async function adminEscrow(id,action){ try{
