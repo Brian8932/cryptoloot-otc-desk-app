@@ -1341,10 +1341,10 @@ async function loadAdmin(){
       <label style="flex:1;margin:0">Rate $ each<input id="admUsd" type="number" step="any" placeholder="USD each" oninput="syncPricePair('adm','usd')"></label></div>
     <p class="small">Type in ONE box — the other fills itself ($1 = KSh ${(d.buy_pricing||{}).usd_kes ?? 130.5}). Current rate is prefilled. Any price you want, no limits.</p>
     <button class="btn2" onclick="adminRate()">Save rate</button>
-    <h3 style="margin-top:14px">🛒 Buy from Desk — sell prices & stock</h3>
-    <p class="small">Select the token, then type in <b>ONE box only</b> — Spread %, Sell price KSh, or Sell price $ — and the other two fill themselves. <b>Example:</b> RUBI you buy at KSh 1.4. Type sell price <b>KSh 1.75</b> → spread becomes <b>25%</b> and sell price <b>$0.0134</b> ($1 = KSh ${(d.buy_pricing||{}).usd_kes ?? 130.5}). <b>Any sell price you want — no limits</b> (even below your buy price). PI/WLD/SLC and exchange USDT/USDC keep their market/FX rules. Stock grows automatically when you mark a sell-to-desk order Paid; reserved on buy order, restored on cancel/reject, deducted when a buy order is paid.</p>
+    <h3 style="margin-top:14px">🛒 Buy from Desk — sell price & stock</h3>
+    <p class="small">Select the token (all tokens, including ones you add later), type in <b>ONE box only</b> — Spread %, Sell price KSh, or Sell price $ — and the other two fill themselves. Then set <b>Stock</b> and tap the <b>one Save</b>. <b>Example:</b> RUBI you buy at KSh 1.4. Type sell price <b>KSh 1.75</b> → spread becomes <b>25%</b> and sell price <b>$0.0134</b> ($1 = KSh ${(d.buy_pricing||{}).usd_kes ?? 130.5}). <b>Any sell price you want — no limits.</b> Market/FX tokens (PI/WLD/SLC, exchange USDT/USDC) keep their market/FX sell price — shown read-only, you only set their stock here. Stock also grows automatically when you mark a sell-to-desk order Paid; reserved on buy order, restored on cancel/reject, deducted when a buy order is paid.</p>
     <label>Token</label>
-    <select id="bpSymbol" onchange="adminBuyPricingChange()">${(((d.buy_pricing||{}).tokens)||[]).map(t=>`<option value="${esc(t.symbol)}" ${t.symbol===(window._bpSymbol||'')?'selected':''}>${esc(t.symbol)} — ${esc(t.name)}${t.custom_spread?' · own price set':' · default spread'}</option>`).join('') || '<option value="">No unlisted tokens yet</option>'}</select>
+    <select id="bpSymbol" onchange="adminBuyPricingChange()">${(((d.buy_pricing||{}).tokens)||[]).map(t=>`<option value="${esc(t.symbol)}" ${t.symbol===(window._bpSymbol||'')?'selected':''}>${esc(t.symbol)} — ${esc(t.name)} · stock ${t.stock ?? 0}</option>`).join('') || '<option value="">No tokens yet</option>'}</select>
     <p class="small" id="bpCurrent"></p>
     <div class="row">
       <label style="flex:1;margin:0">Spread %<input id="bpSpread" class="bpSpread" type="number" step="any" placeholder="e.g. 25" oninput="buyPricingSync(this,'spread')"></label>
@@ -1352,16 +1352,9 @@ async function loadAdmin(){
       <label style="flex:1;margin:0">Sell price $<input id="bpUsd" class="bpUsd" type="number" step="any" placeholder="e.g. 0.0134" oninput="buyPricingSync(this,'usd')"></label>
     </div>
     <p class="small" id="bpNote"></p>
-    <div class="row"><button class="btn2" id="bpSaveBtn" onclick="adminBuyPricingSave()">💾 Save sell price</button>
-      <button class="btn2 hidden" id="bpResetBtn" onclick="adminBuyPricingReset()">Use default spread</button></div>
-    <label style="margin-top:10px">Default spread % (tokens without their own price above)</label>
-    <div class="row"><input id="buySpread" type="number" placeholder="Default spread %" value="${d.buy_spread_pct ?? 25}">
-      <button class="btn2" onclick="adminBuySpread()">Save default spread %</button></div>
-    <label>Stock asset</label>
-    <select id="stockSymbol" onchange="adminStockChange()">${d.tokens.map(t=>`<option value="${esc(t.symbol)}" ${t.symbol===(window._stockSymbol||'')?'selected':''}>${esc(t.symbol)} — ${esc(t.name)} · stock ${(d.buy_liquidity||[]).find(l=>l.symbol===t.symbol)?.cap_amount ?? 0}</option>`).join('')}</select>
-    <p class="small" id="stockCurrent"></p>
-    <div class="row"><input id="liqCap" type="number" placeholder="Stock amount you hold">
-      <button class="btn2" onclick="adminLiquidity()">Save stock</button></div>
+    <label>Stock (amount you hold — 0 = out of stock)</label>
+    <input id="bpStock" type="number" step="any" placeholder="Stock amount you hold">
+    <button class="btn" id="bpSaveBtn" onclick="adminBuyPricingSave()" style="margin-top:8px">💾 Save</button>
     <h3 style="margin-top:14px">⭐ Pro Mode — bulk prices you set</h3>
     <p class="small">Select a token, tick <b>Include in Pro</b>, set the minimum amount (in token units, not $) and your Pro prices. Type KSh OR $ — the other fills itself. Only ticked tokens appear when users switch to ⭐ Pro. Users see only the final price in their quote. Any prices you want — no limits.</p>
     <label style="display:flex;gap:8px;align-items:center">
@@ -1470,7 +1463,6 @@ async function loadAdmin(){
      if (openKeys.some(k=>k.includes(label))) loadAdminSection(sec); });
   setNewTokenStatus(window._newTokenStatus || 'soon');
   newTokenTypeHint();
-  adminStockChange();
   adminRateChange();
   adminBuyPricingChange();
   adminProChange();
@@ -1852,22 +1844,6 @@ async function adminTokenStatus(sym,action){
   try{ const r=await api('/api/admin/tokens/status',{symbol:sym,action});
     toast('✅ '+sym+' → '+action); loadAdmin(); loadRates(); loadBuy();
   }catch(e){ toast('❌ '+e.message); } }
-function adminStockChange(){
-  const sel = $('stockSymbol'); if (!sel) return;
-  window._stockSymbol = sel.value;
-  const l = (window._buyLiquidity || []).find(x => x.symbol === sel.value);
-  const cur = l ? l.cap_amount : 0;
-  if ($('stockCurrent')) $('stockCurrent').textContent =
-    'Current stock for ' + sel.value + ': ' + cur + ' (auto-adds when you buy from a user and mark Paid; deducts when a buy order is paid, restored on cancel/reject)';
-  if ($('liqCap')) $('liqCap').value = cur;
-}
-async function adminLiquidity(){ try{ const sym = $('stockSymbol').value;
-  if ($('liqCap').value==='' || !(parseFloat($('liqCap').value)>=0))
-    return toast('❌ Enter the stock amount for '+sym+' (0 = out of stock).');
-  await api('/api/admin/buy-liquidity',
-  {symbol:sym,cap_amount:parseFloat($('liqCap').value),
-   buy_price_usd:0}); toast('✅ Buy stock saved for '+sym); loadAdmin(); loadBuy(); loadRates();
- }catch(e){ toast('❌ '+e.message); } }
 function bpNum(v,dp){ if(v==null || v==='' || isNaN(Number(v))) return '';
   return String(parseFloat(Number(v).toFixed(dp==null?6:dp))); }
 function bpUsdKes(){ const d=window._adminData||{};
@@ -1909,19 +1885,26 @@ function adminBuyPricingChange(){
   const t=(((window._adminData||{}).buy_pricing||{}).tokens||[])
     .find(x=>x.symbol===sel.value);
   const note=$('bpNote'), cur=$('bpCurrent');
-  if(!t){ if(cur) cur.textContent='No unlisted tokens yet.'; return; }
-  if(cur) cur.textContent='You buy at: '+(t.buy_price_kes!=null
-    ? 'KSh '+bpNum(t.buy_price_kes)+' (≈$'+bpNum(t.buy_price_usd,6)+') each'
-    : '⚠️ set buy price first (Edit rate)')+(t.tracked?' · tracked price, moves with DEX':'')
-    +' · '+(t.custom_spread?'own price set':'using default spread');
-  $('bpSpread').value=bpNum(t.spread_pct,4);
+  if(!t){ if(cur) cur.textContent='No tokens yet.'; return; }
+  const editable=t.editable!==false && t.kind==='unlisted';
+  window._bpEditable=editable;
+  if(cur) cur.textContent=(t.buy_price_kes!=null
+    ? 'You buy at: KSh '+bpNum(t.buy_price_kes)+' (≈$'+bpNum(t.buy_price_usd,6)+') each'
+    : (editable ? '⚠️ set buy price first (Edit rate)' : 'Sell price follows market/FX'))
+    +(t.tracked?' · tracked price, moves with DEX':'')
+    +(editable ? ' · '+(t.custom_spread?'own price set':'using default spread')
+               : ' · sell price read-only here');
+  $('bpSpread').value=t.spread_pct!=null?bpNum(t.spread_pct,4):'';
   $('bpSpread').dataset.baseKes=t.buy_price_kes ?? '';
   $('bpKes').value=t.sell_price_kes!=null?bpNum(t.sell_price_kes,6):'';
   $('bpUsd').value=t.sell_price_usd!=null?bpNum(t.sell_price_usd,8):'';
-  if(note) note.textContent=(t.buy_price_kes!=null && t.sell_price_kes!=null)
-    ? 'You make KSh '+bpNum(t.sell_price_kes-t.buy_price_kes,6)+' on each '+t.symbol+' you sell.' : '';
-  if($('bpSaveBtn')) $('bpSaveBtn').textContent='💾 Save '+t.symbol+' sell price';
-  if($('bpResetBtn')) $('bpResetBtn').classList.toggle('hidden', !t.custom_spread);
+  ['bpSpread','bpKes','bpUsd'].forEach(id=>{ if($(id)) $(id).disabled=!editable; });
+  if($('bpStock')) $('bpStock').value=t.stock ?? 0;
+  if(note) note.textContent=!editable
+    ? t.symbol+' sell price follows its market/FX rule — set stock below, then Save.'
+    : (t.buy_price_kes!=null && t.sell_price_kes!=null)
+      ? 'You make KSh '+bpNum(t.sell_price_kes-t.buy_price_kes,6)+' on each '+t.symbol+' you sell.' : '';
+  if($('bpSaveBtn')) $('bpSaveBtn').textContent='💾 Save '+t.symbol+' sell price + stock';
 }
 function buyPricingSync(el,kind){
   const sym=$('bpSymbol')?$('bpSymbol').value:'';
@@ -1940,25 +1923,25 @@ function buyPricingSync(el,kind){
   if(kind!=='usd') usd.value=bpNum(sellKes/bpUsdKes(),8);
   if(note) note.textContent='You buy at KSh '+bpNum(baseKes,6)+' · you sell at KSh '+
     bpNum(sellKes,6)+' (≈$'+bpNum(sellKes/bpUsdKes(),8)+') · you make KSh '+
-    bpNum(sellKes-baseKes,6)+' on each '+sym+'. Tap Save '+sym+' sell price.';
+    bpNum(sellKes-baseKes,6)+' on each '+sym+'. Set stock, then tap Save.';
 }
-async function adminBuyPricingSave(sym){ try{
-  sym=sym || ($('bpSymbol')?$('bpSymbol').value:'');
-  const kes=parseFloat($('bpKes').value);
-  if(!sym || !(kes>0)) return toast('❌ Select a token and type a sell price first (any ONE box).');
-  const r=await api('/api/admin/buy-spread',{symbol:sym,sell_price_kes:kes});
-  toast('✅ '+sym+' sell price = KSh '+bpNum(r.row.sell_price_kes,6)+
-    ' (≈$'+bpNum(r.row.sell_price_usd,8)+', spread '+bpNum(r.row.spread_pct,4)+'%)');
+async function adminBuyPricingSave(){ try{
+  const sym=$('bpSymbol')?$('bpSymbol').value:'';
+  if(!sym) return toast('❌ Select a token first.');
+  const stock=parseFloat($('bpStock').value);
+  if($('bpStock').value==='' || !(stock>=0))
+    return toast('❌ Enter the stock for '+sym+' (0 = out of stock).');
+  const body={symbol:sym, cap_amount:stock};
+  if(window._bpEditable){
+    const kes=parseFloat($('bpKes').value);
+    if(!(kes>0)) return toast('❌ Type a sell price first (any ONE box).');
+    body.sell_price_kes=kes;
+  }
+  const r=await api('/api/admin/buy-spread',body);
+  toast('✅ '+sym+' saved — stock '+bpNum(r.stock,6)+
+    (r.row && r.row.sell_price_kes!=null
+      ? ' · sell KSh '+bpNum(r.row.sell_price_kes,6)+' (≈$'+bpNum(r.row.sell_price_usd,8)+')' : ''));
   loadAdmin(); loadBuy(); loadRates();
- }catch(e){ toast('❌ '+e.message); } }
-async function adminBuyPricingReset(sym){ try{
-  sym=sym || ($('bpSymbol')?$('bpSymbol').value:'');
-  await api('/api/admin/buy-spread',{symbol:sym,reset:true});
-  toast('✅ '+sym+' back to default spread'); loadAdmin(); loadBuy(); loadRates();
- }catch(e){ toast('❌ '+e.message); } }
-async function adminBuySpread(){ try{ const r=await api('/api/admin/buy-spread',
-  {spread_pct:parseFloat($('buySpread').value)});
-  toast('✅ Default buy spread = '+r.buy_spread_pct+'%'); loadAdmin(); loadBuy();
  }catch(e){ toast('❌ '+e.message); } }
 function adminProChange(){
   const sel=$('proSymbol'); if(!sel) return;
