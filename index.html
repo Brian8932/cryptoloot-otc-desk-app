@@ -614,7 +614,9 @@ async function loadRates(){
   if (d.pro) proInfo = d.pro; applyProUI();
   $('rates').innerHTML = rates.map(t => {
     const chg = (t.change_24h_pct === null || t.change_24h_pct === undefined) ? ''
-      : ` <span class="${t.change_24h_pct >= 0 ? 'chg-up' : 'chg-down'}">${t.change_24h_pct >= 0 ? '▲' : '▼'} ${Math.abs(t.change_24h_pct).toFixed(2)}% 24h</span>`;
+      : ` <span class="${t.change_24h_pct >= 0 ? 'chg-up' : 'chg-down'}">${t.change_24h_pct >= 0 ? '▲' : '▼'} ${Math.abs(t.change_24h_pct).toFixed(2)}% 24h</span>`
+      + ((t.market_change_24h_pct === null || t.market_change_24h_pct === undefined) ? ''
+        : ` <span class="${t.market_change_24h_pct >= 0 ? 'chg-up' : 'chg-down'}">(Market ${t.market_change_24h_pct >= 0 ? '▲' : '▼'} ${Math.abs(t.market_change_24h_pct).toFixed(2)}%)</span>`);
     const body = (t.status==='soon' || t.category==='soon') ? '🔜 Coming soon'
       : `We buy: ${esc(t.price_display)}`;
     return `<div class="rate rate-col"><span class="rate-top">${coinIcon(t.symbol)}<span class="rate-name"><b>${esc(t.symbol)}</b> <span class="muted">${esc(t.name)}</span>${chg}</span></span>
